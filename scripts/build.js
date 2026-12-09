@@ -68,6 +68,7 @@ const REQUIRED_ROOT_ASSETS = [
 
 const RUNTIME_SOURCE_DIRS = ["modules", "services", "shared", "data"];
 
+// --- getOption start ---
 function getOption(args, name) {
   const index = args.indexOf(name);
   if (index === -1) {
@@ -79,13 +80,17 @@ function getOption(args, name) {
   }
   return value;
 }
+// --- getOption end ---
 
+// --- requirePath start ---
 function requirePath(sourcePath, description) {
   if (!fs.existsSync(sourcePath)) {
     throw new Error(`Required ${description} is missing: ${sourcePath}`);
   }
 }
+// --- requirePath end ---
 
+// --- copyDirectory start ---
 function copyDirectory(sourceDir, destinationDir, description) {
   requirePath(sourceDir, description);
   if (!fs.statSync(sourceDir).isDirectory()) {
@@ -93,7 +98,9 @@ function copyDirectory(sourceDir, destinationDir, description) {
   }
   fs.cpSync(sourceDir, destinationDir, { recursive: true });
 }
+// --- copyDirectory end ---
 
+// --- copyRuntimeAssets start ---
 function copyRuntimeAssets(outputDir, { includeImages = true } = {}) {
   for (const relativePath of REQUIRED_ROOT_ASSETS) {
     const sourcePath = path.join(ROOT_DIR, relativePath);
@@ -146,7 +153,9 @@ function copyRuntimeAssets(outputDir, { includeImages = true } = {}) {
     );
   }
 }
+// --- copyRuntimeAssets end ---
 
+// --- writeSitemap start ---
 function writeSitemap(siteData, outputDir) {
   const buildDate = new Date(siteData._meta?.buildDate);
   const today = Number.isNaN(buildDate.getTime())
@@ -197,7 +206,9 @@ function writeSitemap(siteData, outputDir) {
     `🗺️  Generated ${path.relative(ROOT_DIR, path.join(outputDir, "sitemap.xml"))} (${urls.length} urls)`
   );
 }
+// --- writeSitemap end ---
 
+// --- injectStaticSettings start ---
 function injectStaticSettings(outputDir) {
   const indexPath = path.join(outputDir, "index.html");
   requirePath(indexPath, 'packaged runtime asset "index.html"');
@@ -216,7 +227,9 @@ window.__COLORVERSE_IMAGES_BASE__ = './images';
   indexContent = indexContent.replace(appScript, `${staticModeScript}$1`);
   fs.writeFileSync(indexPath, indexContent);
 }
+// --- injectStaticSettings end ---
 
+// --- packageExistingData start ---
 async function packageExistingData(dataFile, outputDir, { includeImages = true } = {}) {
   requirePath(dataFile, "site data JSON");
   let siteData;
@@ -236,16 +249,20 @@ async function packageExistingData(dataFile, outputDir, { includeImages = true }
   injectStaticSettings(outputDir);
   console.log(`📦 Packaged site data from ${dataFile} into ${outputDir}`);
 }
+// --- packageExistingData end ---
 
 // --- Helpers ---
+// --- sanitizeFilename start ---
 function sanitizeFilename(str) {
   return str
     .replace(/[^a-z0-9_-]/gi, "_")
     .substring(0, 80)
     .toLowerCase();
 }
+// --- sanitizeFilename end ---
 
 // --- AI Text Generation ---
+// --- callTextAPI start ---
 async function callTextAPI(prompt, model = CONFIG.model) {
   // 60s timeout: LLM JSON generation can be slow, but never let a hung
   // request stall the build indefinitely.
@@ -289,8 +306,10 @@ async function callTextAPI(prompt, model = CONFIG.model) {
 
   return JSON.parse(content);
 }
+// --- callTextAPI end ---
 
 // --- Image Download ---
+// --- downloadImage start ---
 async function downloadImage(prompt, seed, outputPath, width, height) {
   const coloringPrompt = `high contrast black and white line art coloring page, ${prompt}, pure outlines with no shading, no color, no grayscale, thick clean lines, simple contours only`;
 
@@ -371,8 +390,10 @@ async function downloadImage(prompt, seed, outputPath, width, height) {
 
   throw lastError || new Error(`Image API failed after trying all fallback models`);
 }
+// --- downloadImage end ---
 
 // --- Generate category content ---
+// --- generateCategory start ---
 async function generateCategory(categoryKey, categoryInfo, itemCount = 20) {
   const prompt = `Generate coloring page data for the "${categoryKey}" category.
 Output a JSON object with this structure:
@@ -385,6 +406,7 @@ Output a JSON object with this structure:
     ... exactly ${itemCount} items
   }
 }
+// --- generateCategory end ---
 
 REQUIREMENTS:
 - Exactly ${itemCount} items with keys "${categoryKey}_item_1" through "${categoryKey}_item_${itemCount}"
@@ -398,6 +420,7 @@ Output ONLY the JSON object.`;
 }
 
 // --- Parallel download with concurrency limit ---
+// --- downloadImagesParallel start ---
 async function downloadImagesParallel(tasks, concurrency, delayMs) {
   let completed = 0;
   const total = tasks.length;
@@ -444,8 +467,10 @@ async function downloadImagesParallel(tasks, concurrency, delayMs) {
   console.log(""); // newline after progress
   return results.filter(Boolean);
 }
+// --- downloadImagesParallel end ---
 
 // --- Main Build ---
+// --- build start ---
 async function build() {
   const args = process.argv.slice(2);
   const packageOnly = args.includes("--package-only");
@@ -672,6 +697,7 @@ async function build() {
   console.log("║    npx serve dist                        ║");
   console.log("╚══════════════════════════════════════════╝");
 }
+// --- build end ---
 
 build().catch(err => {
   console.error("\n❌ Build failed:", err.message);

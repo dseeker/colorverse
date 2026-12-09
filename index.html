@@ -819,7 +819,13 @@
         </section>
         <script type="module">
             import { initDailySet } from "./src/services/dailySet.js?v=1";
-            initDailySet().catch(err => console.warn("[daily-set] init failed:", err));
+            window.cvDailySetReady = initDailySet().then(
+                day => !!day,
+                err => {
+                    console.warn("[daily-set] init failed:", err);
+                    return false;
+                }
+            );
         </script>
 
         <main class="container mx-auto p-4 flex-grow" id="main-content">

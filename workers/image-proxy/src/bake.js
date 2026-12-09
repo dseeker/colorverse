@@ -97,9 +97,23 @@ export function maxImages(env) {
 }
 // --- maxImages end ---
 
+// --- plannedSlots start ---
+// Memoised: planDay sorts and hashes, and every tick needs the list several times.
+const plannedCache = new Map();
+export function plannedSlots(day) {
+  if (!plannedCache.has(day)) {
+    if (plannedCache.size >= 4) {
+      plannedCache.clear();
+    }
+    plannedCache.set(day, orderSlots(planDay(day)));
+  }
+  return plannedCache.get(day);
+}
+// --- plannedSlots end ---
+
 // --- isSettled start ---
 export function isSettled(state) {
-  return orderSlots(planDay(state.day)).every(slot => {
+  return plannedSlots(state.day).every(slot => {
     const row = state.slots[slotKey(slot)];
     return row && (row.status === "ok" || row.status === "absent");
   });
@@ -273,7 +287,7 @@ export async function attemptSlot(env, state, day, slot) {
 export async function runImageStep(env, state, day) {
   const cap = maxImages(env);
   const budget = createBudget({ initialSpent: state.spent, usable: USABLE_NEURONS });
-  const pending = orderSlots(planDay(day)).filter(slot => {
+  const pending = plannedSlots(day).filter(slot => {
     const current = state.slots[slotKey(slot)];
     return !current || current.status === "pending";
   });
@@ -292,6 +306,17 @@ export async function runImageStep(env, state, day) {
     jobs.push(slot);
   }
   await Promise.all(jobs.map(slot => attemptSlot(env, state, day, slot)));
+  // Full daily allowance used up (retries included): slots still waiting can
+  // never run, so settle them. A smoke-test cap below the allowance does not.
+  if (state.calls >= IMAGE_CALLS) {
+    for (const slot of pending) {
+      const key = slotKey(slot);
+      const current = state.slots[key];
+      if (!current || current.status === "pending") {
+        state.slots[key] = { status: "absent", attempts: current?.attempts ?? 0, reason: "cap" };
+      }
+    }
+  }
   return { attempted: jobs.length, spent: state.spent };
 }
 // --- runImageStep end ---
@@ -319,7 +344,7 @@ export async function runBakeTick(env, now = new Date()) {
 
 // --- statusPayload start ---
 export function statusPayload(state) {
-  const planned = orderSlots(planDay(state.day));
+  const planned = plannedSlots(state.day);
   const complete = planned.every(slot => {
     const row = state.slots[slotKey(slot)];
     return row && (row.status === "ok" || row.status === "absent");
@@ -341,6 +366,30 @@ export async function serveStagedImage(env, day, key, cors) {
 }
 // --- serveStagedImage end ---
 
+// --- isAdminRequest start ---
+export function isAdminRequest(request, env) {
+  return (
+    typeof env.CRON_ADMIN_TOKEN === "string" &&
+    env.CRON_ADMIN_TOKEN !== "" &&
+    request.headers.get("Authorization") === `Bearer ${env.CRON_ADMIN_TOKEN}`
+  );
+}
+// --- isAdminRequest end ---
+
+// --- redactStatus start ---
+// Public status omits lastError, which can carry Workers AI error text.
+export function redactStatus(payload) {
+  const slots = Object.fromEntries(
+    Object.entries(payload.slots).map(([key, row]) => {
+      const rest = { ...row };
+      delete rest.lastError;
+      return [key, rest];
+    })
+  );
+  return { ...payload, slots };
+}
+// --- redactStatus end ---
+
 // --- serveBakeRoute start ---
 export async function serveBakeRoute(request, url, env, cors) {
   const day = url.searchParams.get("day") ?? "";
@@ -352,7 +401,9 @@ export async function serveBakeRoute(request, url, env, cors) {
   }
   if (url.pathname === "/bake/status") {
     const state = await loadState(env.IMAGE_CACHE, day);
-    return new Response(JSON.stringify(statusPayload(state)), {
+    const payload = statusPayload(state);
+    const body = isAdminRequest(request, env) ? payload : redactStatus(payload);
+    return new Response(JSON.stringify(body), {
       status: 200,
       headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
     });

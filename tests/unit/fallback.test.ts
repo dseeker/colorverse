@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveSlot, formatDay, findSlot } from "../../src/shared/fallback.js";
+import { resolveSlot, formatDay, findSlot, styleDisplayName } from "../../src/shared/fallback.js";
 
 const row = (key: string, status = "ok", file = `${key}.webp`) => ({ key, status, file });
 
@@ -56,6 +56,59 @@ describe("fallback ladder (plan section 9)", () => {
     expect(r.level).toBe(2);
     expect(r.tag).toBe("Shown in Classic");
     expect(r.url).toContain("dog__classic");
+  });
+
+  it("L2 tag names the style actually shown when classic is missing", () => {
+    const manifest = {
+      slots: [
+        {
+          key: "animals_pets/owl__kawaii",
+          status: "ok",
+          file: "animals_pets/owl__kawaii.webp",
+          style: "kawaii",
+        },
+      ],
+    };
+    const r = resolveSlot({
+      days: [{ date: "2027-01-07", base: "https://archive.example", manifest }],
+      groupKey: "animals_pets",
+      subjectId: "owl",
+      style: "mosaic",
+      siblings: [],
+      placeholders: {},
+    });
+    expect(r.level).toBe(2);
+    expect(r.tag).toBe(`Shown in ${styleDisplayName("kawaii")}`);
+    expect(r.tag).not.toBe("Shown in Classic");
+  });
+
+  it("L2 for a classic request names the other style it shows", () => {
+    const manifest = {
+      slots: [
+        {
+          key: "animals_pets/owl__kawaii",
+          status: "ok",
+          file: "animals_pets/owl__kawaii.webp",
+          style: "kawaii",
+        },
+      ],
+    };
+    const r = resolveSlot({
+      days: [{ date: "2027-01-07", base: "https://archive.example", manifest }],
+      groupKey: "animals_pets",
+      subjectId: "owl",
+      style: "",
+      siblings: [],
+      placeholders: {},
+    });
+    expect(r.level).toBe(2);
+    expect(r.tag).toBe(`Shown in ${styleDisplayName("kawaii")}`);
+  });
+
+  it("styleDisplayName maps classic and style keys to names", () => {
+    expect(styleDisplayName("")).toBe("Classic");
+    expect(styleDisplayName("classic")).toBe("Classic");
+    expect(styleDisplayName("kawaii")).not.toBe("kawaii");
   });
 
   it("L3: same subject and style from the nearest earlier day, tagged with the date", () => {

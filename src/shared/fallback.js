@@ -11,6 +11,7 @@
  * A locked style (not in the free set) never walks the ladder: it is shown as
  * the lock card by the caller.
  */
+import { COLORING_STYLES } from "./prompts.js";
 
 /**
  * One manifest slot lookup. Returns the slot row or null.
@@ -61,7 +62,7 @@ export function resolveSlot({
     return {
       level: 2,
       url: slotUrl(today, otherStyle),
-      tag: "Shown in Classic",
+      tag: `Shown in ${styleDisplayName(otherStyle.style ?? otherStyle.key.split("__").pop())}`,
       day: today.date,
       style: otherStyle.style,
     };
@@ -98,6 +99,18 @@ export function resolveSlot({
   return { level: 5, url: placeholders[groupKey] ?? null, tag: "Sample page", day: null };
 }
 // --- resolveSlot end ---
+
+/**
+ * Display name for a style key, used in the L2 tag. "" and "classic" are Classic.
+ */
+// --- styleDisplayName start ---
+export function styleDisplayName(style) {
+  if (style === "" || style === "classic") {
+    return "Classic";
+  }
+  return COLORING_STYLES[style]?.name ?? style;
+}
+// --- styleDisplayName end ---
 
 /**
  * Another style for the same subject on the same day, classic first.

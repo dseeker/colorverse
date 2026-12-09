@@ -1,22 +1,32 @@
 /**
  * ColorVerse Image Proxy Worker
- * Proxies image generation requests to Pollinations so the API key
- * never reaches the client. Also adds cache headers.
+ * Serves the site's static data and the daily bake's public routes, and proxies
+ * the legacy image routes to Pollinations so the API key never reaches the
+ * client. Adds cache headers.
  *
  * Routes:
  *   GET  /data          — serve site-data.json from SITE_DATA KV (24h CDN cache)
- *   GET  /              — proxy image generation (Pollinations), 7-day edge cache
- *   GET  /image         — KV-cached image generation (edge → KV → Pollinations)
+ *   GET  /bake/status   — daily bake state for one UTC day (public fields only)
+ *   GET  /bake/file     — one staged JPEG from the daily bake (3-day TTL)
+ *   GET  /              — legacy image proxy (Pollinations), 7-day edge cache
+ *   GET  /image         — image proxy: edge cache, then KV read, then Pollinations
  *   POST /_purge        — Bearer-gated; delete IMAGE_CACHE keys for a catalogHash
+ *
+ * Visitor traffic never writes to KV: the free tier allows 1,000 KV writes a
+ * day for the whole account, and the daily bake needs them. Image generation
+ * for visitors is off (ONDEMAND_NEURONS_PER_DAY = 0), and Pollinations is
+ * behind the ONDEMAND_POLLINATIONS kill switch.
  *
  * Environment variables (set via wrangler.toml / CF dashboard):
  *   POLLINATIONS_API_KEY
- *   ALLOWED_ORIGINS      (comma-separated, default "*")
- *   CRON_ADMIN_TOKEN     (Bearer token required to call POST /_purge)
+ *   ALLOWED_ORIGINS        (comma-separated, default "*")
+ *   CRON_ADMIN_TOKEN       (Bearer token for POST /_purge and full /bake/status)
+ *   ONDEMAND_POLLINATIONS  ("false" turns Pollinations off for visitor misses)
+ *   BAKE_MAX_IMAGES        (image calls per day; smoke tests use 5)
  *
  * KV namespaces:
  *   SITE_DATA   — site-data.json
- *   IMAGE_CACHE — generated image bytes, keyed "img:{catalogHash}:{hash}"
+ *   IMAGE_CACHE — daily bake staging (bake/…) and legacy img:… entries
  */
 
 import {
@@ -31,24 +41,29 @@ import { runBakeTick, serveBakeRoute } from "./bake.js";
 
 const IMAGE_CACHE_TTL = 60 * 60 * 24 * 7; // 7 days
 
+// --- svgResponse start ---
 function svgResponse(svg, status, cors) {
   return new Response(svg, {
     status,
     headers: { "Content-Type": "image/svg+xml", ...cors },
   });
 }
+// --- svgResponse end ---
 
+// --- jsonError start ---
 function jsonError(message, status, cors) {
   return new Response(JSON.stringify({ error: message }), {
     status,
     headers: { "Content-Type": "application/json", ...cors },
   });
 }
+// --- jsonError end ---
 
 /**
  * Final client-facing image response. `source` labels where the bytes came
  * from: edge | kv | generated.
  */
+// --- imageResponse start ---
 function imageResponse(body, contentType, cors, source, extraHeaders) {
   return new Response(body, {
     status: 200,
@@ -61,12 +76,14 @@ function imageResponse(body, contentType, cors, source, extraHeaders) {
     },
   });
 }
+// --- imageResponse end ---
 
 /**
  * The variant we store in the CF edge cache (and use to warm it from a KV hit).
  * Deliberately omits X-Cache-Source — it's added per-request on read so the
  * same stored bytes can later be served back as "edge" or "kv".
  */
+// --- cacheableImageResponse start ---
 function cacheableImageResponse(body, contentType) {
   return new Response(body, {
     status: 200,
@@ -76,6 +93,7 @@ function cacheableImageResponse(body, contentType) {
     },
   });
 }
+// --- cacheableImageResponse end ---
 
 /**
  * Minimum image dimension. 768 is the floor accepted by MAI-family models
@@ -88,6 +106,7 @@ const DEFAULT_IMAGE_DIMENSION = 768;
 const MIN_IMAGE_DIMENSION = 768;
 
 /** Floors a dimension value up to MIN_IMAGE_DIMENSION. */
+// --- floorDimension start ---
 function floorDimension(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) {
@@ -95,11 +114,13 @@ function floorDimension(value) {
   }
   return n < MIN_IMAGE_DIMENSION ? String(MIN_IMAGE_DIMENSION) : String(Math.round(n));
 }
+// --- floorDimension end ---
 
 /**
  * Try CF Workers AI (flux-2-klein-4b) for image generation.
  * Returns { ok, status, body, contentType, source } on success, null on failure.
  */
+// --- tryCfAi start ---
 async function tryCfAi(env, prompt) {
   // Visitor-triggered CF AI is off while ONDEMAND_NEURONS_PER_DAY is 0: the
   // free neuron pool is reserved for the daily bake.
@@ -139,11 +160,13 @@ async function tryCfAi(env, prompt) {
     return null;
   }
 }
+// --- tryCfAi end ---
 
 /**
  * Image generation fallback chain:
- *   1. CF Workers AI (primary, in-network, no API key)
- *   2. Pollinations (Bearer auth fallback chain)
+ *   1. CF Workers AI (off for visitors while ONDEMAND_NEURONS_PER_DAY is 0)
+ *   2. Pollinations (Bearer auth fallback chain), off while
+ *      ONDEMAND_POLLINATIONS is "false"
  *
  * Pollinations semantics: first 200 wins. 402 aborts chain (balance exhausted).
  * 400/404/network error falls through to next model.
@@ -151,11 +174,18 @@ async function tryCfAi(env, prompt) {
  * Returns { ok: true, status, body, contentType, source } on success, or
  * { ok: false, status } (the last observed upstream error status) on failure.
  */
+// --- runImageFallbackChain start ---
 async function runImageFallbackChain(env, prompt, baseParams, modelChain) {
   // 1. Try CF Workers AI first
   const cfResult = await tryCfAi(env, prompt);
   if (cfResult?.ok) {
     return cfResult;
+  }
+
+  // Kill switch: with Pollinations off, visitor misses get the error image
+  // and no paid call is made.
+  if (env.ONDEMAND_POLLINATIONS === "false") {
+    return { ok: false, status: 503 };
   }
 
   let lastErrorStatus = 502;
@@ -189,7 +219,9 @@ async function runImageFallbackChain(env, prompt, baseParams, modelChain) {
   }
   return { ok: false, status: lastErrorStatus };
 }
+// --- runImageFallbackChain end ---
 
+// --- serveSiteData start ---
 async function serveSiteData(request, env, ctx, cors) {
   // Cache key is the request URL itself so cache-bust query strings work
   // for purging stale entries. The response body is identical regardless.
@@ -240,9 +272,10 @@ async function serveSiteData(request, env, ctx, cors) {
     });
   }
 }
+// --- serveSiteData end ---
 
 /**
- * GET /image — KV-cached image generation.
+ * GET /image — image proxy.
  *
  * Request: GET /image?prompt=<p>&seed=<s>&width=<w>&height=<h>&uid=<hashedUid>
  *
@@ -251,10 +284,12 @@ async function serveSiteData(request, env, ctx, cors) {
  * "default") partitions the KV store by catalog version so /_purge can drop an
  * entire catalog's images by prefix.
  *
- * Lookup order: CF edge cache → IMAGE_CACHE KV → Pollinations fallback chain.
- * A missing IMAGE_CACHE binding (or a KV read error) degrades gracefully to the
+ * Lookup order: CF edge cache → IMAGE_CACHE KV read → Pollinations fallback
+ * chain. Misses are not written to KV (see the file header). A missing
+ * IMAGE_CACHE binding (or a KV read error) degrades gracefully to the
  * Pollinations path.
  */
+// --- serveCachedImage start ---
 async function serveCachedImage(request, url, env, ctx) {
   const cors = corsHeaders(request, env);
 
@@ -301,7 +336,7 @@ async function serveCachedImage(request, url, env, ctx) {
     });
   }
 
-  // 2. KV (only if bound). A KV read error must never fail the request —
+  // 2. KV read (only if bound). A KV read error must never fail the request —
   //    fall through to Pollinations.
   if (env.IMAGE_CACHE) {
     try {
@@ -322,7 +357,7 @@ async function serveCachedImage(request, url, env, ctx) {
     }
   }
 
-  // 3. CF AI + Pollinations fallback chain
+  // 3. CF AI (off for visitors) + Pollinations fallback chain
   const baseParams = {
     width,
     height,
@@ -338,10 +373,7 @@ async function serveCachedImage(request, url, env, ctx) {
     return svgResponse(ERROR_SVG, result.status, cors);
   }
 
-  // Persist to KV + warm the edge cache (best-effort, non-blocking).
-  if (env.IMAGE_CACHE) {
-    ctx.waitUntil(env.IMAGE_CACHE.put(canonicalKey, result.body.slice(0)));
-  }
+  // Edge cache only: visitor misses are never written to KV.
   ctx.waitUntil(
     cache.put(edgeKey, cacheableImageResponse(result.body.slice(0), result.contentType).clone())
   );
@@ -357,6 +389,7 @@ async function serveCachedImage(request, url, env, ctx) {
     },
   });
 }
+// --- serveCachedImage end ---
 
 /**
  * POST /_purge?catalogHash=<hash> — delete all IMAGE_CACHE keys for a catalog
@@ -364,6 +397,7 @@ async function serveCachedImage(request, url, env, ctx) {
  * the presented token is wrong). Lets a cron drop orphaned images after a
  * catalog regenerates.
  */
+// --- handlePurge start ---
 async function handlePurge(request, url, env) {
   const cors = corsHeaders(request, env);
 
@@ -407,8 +441,10 @@ async function handlePurge(request, url, env) {
     headers: { "Content-Type": "application/json", ...cors },
   });
 }
+// --- handlePurge end ---
 
 export default {
+  // --- fetch start ---
   async fetch(request, env, ctx) {
     const cors = corsHeaders(request, env);
     const url = new URL(request.url);
@@ -436,7 +472,7 @@ export default {
       return await serveBakeRoute(request, url, env, cors);
     }
 
-    // KV-cached image route
+    // Image route
     if (url.pathname === "/image") {
       return await serveCachedImage(request, url, env, ctx);
     }
@@ -507,6 +543,7 @@ export default {
 
     return response;
   },
+  // --- fetch end ---
 
   // --- scheduled start ---
   async scheduled(event, env, ctx) {

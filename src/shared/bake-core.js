@@ -30,13 +30,17 @@ export function createBudget({
     get spent() {
       return spent;
     },
+    // --- canSpendImage start ---
     canSpendImage() {
       return spent + perImage <= usable;
     },
+    // --- canSpendImage end ---
+    // --- spend start ---
     spend(neurons) {
       spent += neurons;
       return spent;
     },
+    // --- spend end ---
   };
 }
 // --- createBudget end ---

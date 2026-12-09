@@ -292,8 +292,12 @@ export function planDay(dateString) {
   const slots = [];
 
   for (const group of groups) {
+    // --- orderKey start ---
     const orderKey = id => fnv1a(`order|${d}|${id}`);
+    // --- orderKey end ---
+    // --- plusKey start ---
     const plusKey = id => fnv1a(`plus|${d}|${id}`);
+    // --- plusKey end ---
     const ordered = [...group.subjects].sort((a, b) => orderKey(a.id) - orderKey(b.id));
     const byPlus = [...group.subjects].sort((a, b) => plusKey(a.id) - plusKey(b.id));
     const threeExtraCount = group.key === SEASONAL_GROUP.key ? 1 : 4;

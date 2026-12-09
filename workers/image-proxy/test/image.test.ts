@@ -183,7 +183,7 @@ describe("image-proxy /image route", () => {
     expect(warmed!.status).toBe(200);
   });
 
-  it("KV miss fetches from Pollinations, writes KV via waitUntil, and labels generated", async () => {
+  it("KV miss fetches from Pollinations, caches at the edge only, and labels generated", async () => {
     const kv = makeKV();
     const { mock } = stubFetch(200, "image/png");
     const params = { prompt: "a cat", seed: "1", width: "1024", height: "1024", uid: "user-a" };
@@ -202,8 +202,9 @@ describe("image-proxy /image route", () => {
 
     expect(ctx.jobs.length).toBeGreaterThan(0);
     await ctx.flush();
-    expect(kv.state.putCalls).toEqual([canonicalKey]);
-    expect(kv.store.get(canonicalKey)).toEqual(new Uint8Array([1, 2, 3, 4]).buffer as ArrayBuffer);
+    // Visitor misses go to the edge cache only: no KV write shares the bake's daily budget.
+    expect(kv.state.putCalls).toEqual([]);
+    expect(kv.store.has(canonicalKey)).toBe(false);
   });
 
   it("breaks immediately on 402 without retrying other models", async () => {
@@ -276,8 +277,7 @@ describe("image-proxy /image route", () => {
     expect(resB.headers.get("X-Image-Source")).toBe("cache");
 
     expect(mock).toHaveBeenCalledTimes(1);
-    expect(kv.state.putCalls).toHaveLength(1);
-    expect(kv.state.putCalls[0]).toBe("img:default:" + stringToHash("a cat|1|1024|1024"));
+    expect(kv.state.putCalls).toHaveLength(0);
     expect(kv.state.getCalls.length).toBeLessThanOrEqual(1);
   });
 

@@ -125,6 +125,7 @@ export const COLORING_STYLES = {
   },
   painted_preview: {
     name: "Painted Preview",
+    paid: true,
     prompt:
       "hand-colored with colored pencils, visible pencil strokes and slight color spills outside the lines, modest limited pencil palette with soft pastel and earthy tones, slightly uneven color application, manual hand-coloring feel, not digitally rendered, not photorealistic, not 3D, coloring page coloring, simple gentle pencil textures, slightly imperfect human touch, gentle shading with colored pencil",
     description: "A hand-colored preview with simple colored pencils — accessible, not perfect",
@@ -142,6 +143,7 @@ const SEASONAL_KEYWORDS = {
   winter: "winter scene, snow, holidays, cozy, festive",
 };
 
+// --- buildColoringPrompt start ---
 /**
  * Build the coloring prompt for an item, applying style + season modifiers.
  *
@@ -186,7 +188,9 @@ export function buildColoringPrompt(itemDescription, styleKey, season) {
 
   return coloringPrompt;
 }
+// --- buildColoringPrompt end ---
 
+// --- buildCatalogKey start ---
 /**
  * Build a stable catalog cache key from style + seed params.
  *
@@ -203,3 +207,4 @@ export function buildCatalogKey(styleKey, seed) {
   const combined = `coloring-${styleKey || "classic"}-${String(seed)}`;
   return stringToHash(combined).toString(16).padStart(6, "0");
 }
+// --- buildCatalogKey end ---

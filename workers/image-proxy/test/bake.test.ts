@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import worker from "../src/index.js";
 import {
   BAKE_TEXT_MODEL,
@@ -13,6 +13,7 @@ import {
 } from "../src/bake.js";
 import { CF_AI_MODEL } from "../../shared/constants.js";
 import { textBatches, orderSlots, slotKey } from "../../../src/shared/bake-core.js";
+import { isSettled } from "../src/bake.js";
 import { planDay, IMAGE_CALLS, USABLE_NEURONS } from "../../../src/shared/bake-config.js";
 
 const BASE = "https://image-proxy.example.com";
@@ -281,6 +282,93 @@ describe("routes", () => {
     );
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("image/jpeg");
+  });
+});
+
+describe("cap and status", () => {
+  it("settles leftover slots as absent once the full allowance is used", async () => {
+    const kv = makeKV();
+    await seedState(kv, { calls: IMAGE_CALLS });
+    await runBakeTick(makeEnv(makeAI(), kv), NOW);
+    const [first] = orderSlots(planDay(DAY));
+    const state = await loadState(kv, DAY);
+    expect(state.slots[slotKey(first)]).toEqual({ status: "absent", attempts: 0, reason: "cap" });
+    expect(isSettled(state)).toBe(true);
+  });
+
+  it("leaves slots pending under a smoke-test cap below the allowance", async () => {
+    const kv = makeKV();
+    await seedState(kv, { calls: 5 });
+    await runBakeTick(makeEnv(makeAI(), kv, { BAKE_MAX_IMAGES: "5" }), NOW);
+    const [first] = orderSlots(planDay(DAY));
+    const state = await loadState(kv, DAY);
+    expect(state.slots[slotKey(first)]).toBeUndefined();
+    expect(isSettled(state)).toBe(false);
+  });
+
+  it("redacts lastError from the public status and keeps it for the admin token", async () => {
+    const kv = makeKV();
+    const [first] = orderSlots(planDay(DAY));
+    await seedState(kv, {
+      slots: { [slotKey(first)]: { status: "pending", attempts: 1, lastError: "upstream 500" } },
+    });
+    const publicBody: any = await (
+      await fetchWorker(`/bake/status?day=${DAY}`, makeEnv(makeAI(), kv, { CRON_ADMIN_TOKEN: "t" }))
+    ).json();
+    expect(publicBody.slots[slotKey(first)]).toEqual({ status: "pending", attempts: 1 });
+    const adminRes = await worker.fetch(
+      new Request(`${BASE}/bake/status?day=${DAY}`, { headers: { Authorization: "Bearer t" } }),
+      makeEnv(makeAI(), kv, { CRON_ADMIN_TOKEN: "t" }),
+      { waitUntil: () => {} } as any
+    );
+    const adminBody: any = await adminRes.json();
+    expect(adminBody.slots[slotKey(first)].lastError).toBe("upstream 500");
+  });
+});
+
+describe("visitor image route", () => {
+  const realFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    delete (globalThis as any).caches;
+  });
+
+  // --- stubEdgeCache start ---
+  function stubEdgeCache() {
+    (globalThis as any).caches = { default: { match: async () => undefined, put: async () => {} } };
+  }
+  // --- stubEdgeCache end ---
+
+  it("never writes visitor misses to KV", async () => {
+    stubEdgeCache();
+    globalThis.fetch = (async () =>
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      })) as any;
+    const kv = makeKV();
+    const res = await fetchWorker(
+      "/image?prompt=owl",
+      makeEnv(makeAI(), kv, { POLLINATIONS_API_KEY: "k" })
+    );
+    expect(res.status).toBe(200);
+    expect(kv.puts).toHaveLength(0);
+  });
+
+  it("makes no Pollinations call and returns an error image when the kill switch is off", async () => {
+    stubEdgeCache();
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response(new Uint8Array([1]), { status: 200 });
+    }) as any;
+    const res = await fetchWorker(
+      "/image?prompt=owl",
+      makeEnv(makeAI(), makeKV(), { POLLINATIONS_API_KEY: "k", ONDEMAND_POLLINATIONS: "false" })
+    );
+    expect(res.status).toBe(503);
+    expect(calls).toBe(0);
   });
 });
 

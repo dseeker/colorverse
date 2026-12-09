@@ -25,7 +25,8 @@ export const POLLINATIONS_CONFIG = {
 // replacement has no announced shutdown date.
 export const GEMINI_TEXT_MODEL = "gemini-3.6-flash";
 
-// Primary: CF Workers AI (in-network, no API key, ~104 neurons/image -> 96 free/day on 10k neurons)
+// Visitor-triggered CF Workers AI is off (ONDEMAND_NEURONS_PER_DAY = 0). The daily bake
+// uses flux-2-klein-4b at 26.05 neurons per 512 px image (plan v4).
 export const CF_AI_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
 
 // Neuron budget for visitor-triggered CF AI image calls per day. 0 = off: the

@@ -392,6 +392,7 @@ const COLORING_STYLES = {
   },
   painted_preview: {
     name: "Painted Preview",
+    paid: true,
     prompt:
       "hand-colored with colored pencils, visible pencil strokes and slight color spills outside the lines, modest limited pencil palette with soft pastel and earthy tones, slightly uneven color application, manual hand-coloring feel, not digitally rendered, not photorealistic, not 3D, coloring page coloring, simple gentle pencil textures, slightly imperfect human touch, gentle shading with colored pencil",
     description: "A hand-colored preview with simple colored pencils — accessible, not perfect",
@@ -399,6 +400,21 @@ const COLORING_STYLES = {
 };
 
 // Global state for current coloring style
+// --- resolveStyleKey start ---
+// Aliases (children_friendly) map to their target, and paid-only styles fall
+// back to the default Mixed choice, so saved values and shared links still work.
+function resolveStyleKey(key) {
+  const style = COLORING_STYLES[key];
+  if (!style) {
+    return key;
+  }
+  if (style.alias) {
+    return style.alias;
+  }
+  return style.paid ? "" : key;
+}
+// --- resolveStyleKey end ---
+
 let currentColoringStyle = "";
 
 // Theme and seasonal content configuration
@@ -505,7 +521,8 @@ const CATEGORY_ICONS = {
 };
 
 // --- Style Management Functions ---
-function changeColoringStyle(newStyle) {
+function changeColoringStyle(rawStyle) {
+  const newStyle = resolveStyleKey(rawStyle);
   if (DEBUG_MODE) {
     debug.log(`[changeColoringStyle] Called with newStyle: "${newStyle}"`);
     debug.log(`[changeColoringStyle] Current currentColoringStyle: "${currentColoringStyle}"`);
@@ -575,7 +592,7 @@ function parseItemHash(hash) {
     categoryKey = segments[0];
     itemKey = segments[1];
     const params = new URLSearchParams(queryString || "");
-    styleKey = params.get("style") || "classic";
+    styleKey = resolveStyleKey(params.get("style") || "classic");
   } else {
     return null;
   }
@@ -6328,9 +6345,9 @@ function initStyleSelector() {
     // Clear existing options
     styleSelector.innerHTML = "";
 
-    // Dynamically populate options from COLORING_STYLES (aliases stay hidden)
+    // Dynamically populate options from COLORING_STYLES (aliases and paid-only styles stay hidden)
     Object.entries(COLORING_STYLES).forEach(([key, style]) => {
-      if (style.alias) {
+      if (style.alias || style.paid) {
         return;
       }
       const option = document.createElement("option");
@@ -6341,7 +6358,7 @@ function initStyleSelector() {
     });
 
     // Load saved style from localStorage or use default
-    const savedStyle = localStorage.getItem("colorverse-style") || "";
+    const savedStyle = resolveStyleKey(localStorage.getItem("colorverse-style") || "");
     currentColoringStyle = savedStyle;
     styleSelector.value = savedStyle;
 
@@ -6415,6 +6432,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Set up seasonal themes based on current date
     currentSeason = getCurrentSeason();
     debug.log(`Setting up seasonal theme for: ${currentSeason}`);
+
+    // The daily set is the live view. The old gallery loads only when the
+    // archive is unreachable (window.cvDailySetReady is set in index.html).
+    const dailySetUp = window.cvDailySetReady ? await window.cvDailySetReady : false;
+    if (dailySetUp && !location.hash) {
+      document.getElementById("main-content")?.setAttribute("hidden", "");
+      document.body.classList.remove("loading");
+      debug.log("Daily set is live; the old gallery is not loaded");
+      return;
+    }
 
     // Generate site data (this will use cache if available)
     await generateSiteData();
