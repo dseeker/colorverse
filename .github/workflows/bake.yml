@@ -1,0 +1,117 @@
+name: Daily bake
+
+# Plan v4 section 8. Runs on free ubuntu-latest runners (public repo).
+# Main run 00:23 UTC (just after the 00:00 neuron reset). Resume run 03:47 UTC
+# only does work if today is still incomplete. Manual dispatch for tests.
+on:
+  schedule:
+    - cron: "23 0 * * *"
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Bake day (YYYY-MM-DD), default today UTC"
+        required: false
+        default: ""
+      limit:
+        description: "Image calls to make (0 = full day). Use 5 for a smoke test."
+        required: false
+        default: "0"
+      text_only:
+        description: "Text batches only"
+        required: false
+        default: "false"
+
+concurrency:
+  group: bake
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  bake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BAKE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+
+      - name: Preflight (day and month)
+        id: day
+        run: |
+          D="${{ inputs.date }}"
+          [ -n "$D" ] || D=$(date -u +%F)
+          M=${D:0:7}
+          echo "date=$D" >> "$GITHUB_OUTPUT"
+          echo "month=$M" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ -f "state/bake/$D.json" ] && grep -q '"complete": true' "state/bake/$D.json"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore this month's archive (cache)
+        if: steps.day.outputs.skip == 'false'
+        uses: actions/cache/restore@v4
+        with:
+          path: archive/${{ steps.day.outputs.month }}
+          key: archive-${{ steps.day.outputs.month }}-${{ steps.day.outputs.date }}
+          restore-keys: |
+            archive-${{ steps.day.outputs.month }}-
+
+      - name: Sync missing month files from the live project (cache miss)
+        if: steps.day.outputs.skip == 'false'
+        run: node scripts/archive.js sync --dir "archive/${{ steps.day.outputs.month }}" --base "https://colorverse-archive-${{ steps.day.outputs.month }}.pages.dev"
+
+      - name: Bake the day
+        if: steps.day.outputs.skip == 'false'
+        run: |
+          ARGS="--date ${{ steps.day.outputs.date }} --out archive/${{ steps.day.outputs.month }}/${{ steps.day.outputs.date }} --limit ${{ inputs.limit || '0' }}"
+          if [ "${{ inputs.text_only }}" = "true" ]; then ARGS="$ARGS --text-only"; fi
+          if [ "${{ inputs.limit || '0' }}" = "0" ]; then ARGS="${ARGS/--limit 0/}"; fi
+          node scripts/bake.js $ARGS | tee bake-result.json
+
+      - name: Index and deploy the month archive
+        if: steps.day.outputs.skip == 'false'
+        env:
+          M: ${{ steps.day.outputs.month }}
+        run: |
+          node scripts/archive.js index --dir "archive/$M"
+          npx --yes wrangler@4 pages project create "colorverse-archive-$M" --production-branch main || echo "project exists or create failed; deploy will tell"
+          npx --yes wrangler@4 pages deploy "archive/$M" --project-name "colorverse-archive-$M" --branch main --commit-dirty=true
+
+      - name: Verify the public files
+        if: steps.day.outputs.skip == 'false' && inputs.text_only != 'true'
+        env:
+          M: ${{ steps.day.outputs.month }}
+          D: ${{ steps.day.outputs.date }}
+        run: |
+          BASE="https://colorverse-archive-$M.pages.dev/$D"
+          sleep 20
+          code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/manifest.json")
+          echo "manifest=$code"
+          test "$code" = "200"
+          curl -s "$BASE/manifest.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const m=JSON.parse(s);const ok=m.slots.filter(x=>x.status==="ok").length;console.log("ok slots:",ok,"of",m.slots.length);if(ok===0){process.exit(1)}})'
+
+      - name: Write day state and commit (keeps the schedule alive)
+        if: always()
+        env:
+          D: ${{ steps.day.outputs.date }}
+        run: |
+          mkdir -p state/bake
+          echo "{\"date\": \"$D\", \"runId\": \"${{ github.run_id }}\", \"outcome\": \"${{ job.status }}\", \"complete\": ${{ job.status == 'success' && 'true' || 'false' }}}" > "state/bake/$D.json"
+          git config user.name "colorverse-bot"
+          git config user.email "colorverse-bot@users.noreply.github.com"
+          git add state/bake
+          git commit -m "bake: state for $D ($(git rev-parse --short HEAD 2>/dev/null || echo run))" || echo "nothing to commit"
+          git push origin HEAD:main || echo "push skipped"
