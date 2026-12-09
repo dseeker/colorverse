@@ -95,8 +95,80 @@ export function slotKey(slot) {
 // --- slotKey end ---
 
 /**
- * Image prompt for a slot. Built from the stable subject prompt and the style
- * prompt only, never from LLM text, so the archive is reproducible.
+ * Line-art rule carried by every baked image prompt.
+ */
+export const LINE_ART_RULE =
+  "black and white line art, no color, no shading, no grayscale, pure outlines only";
+
+/**
+ * Shared finishing rules appended to every baked image prompt, whatever the
+ * subject or style. "no captions, no text labels" (not a bare "no text") so the
+ * kids subjects that ARE a letter or number still render it.
+ */
+export const IMAGE_PROMPT_SUFFIX =
+  "complete closed outlines, every part fully drawn, white background, no border, no captions, no text labels, no watermark, no signature";
+
+/**
+ * Practical ceiling for one baked image prompt (characters). Every subject in
+ * every eligible style must stay under it; a unit test enforces this.
+ */
+export const IMAGE_PROMPT_MAX_CHARS = 600;
+
+/**
+ * Subject-kind rules. A subject opts in with `kind: "<key>"` in bake-config.js;
+ * ids containing "mandala" get the mandala rule without a `kind` field, so new
+ * mandala subjects are covered automatically. An optional `detail` string on a
+ * subject is appended after the kind rule for one-off guidance.
+ */
+export const SUBJECT_KIND_RULES = {
+  figure: "whole figure with face, hair, arms and hands fully drawn",
+  mandala: "radially symmetrical, concentric rings of repeating motifs around the center",
+  "sand-garden": "raked sand, no water, no plants",
+};
+
+/**
+ * Kind of a subject: explicit `kind` wins, otherwise inferred from the id.
+ * Returns "" when no rule applies.
+ */
+// --- subjectKindFor start ---
+export function subjectKindFor(subject) {
+  if (subject.kind) {
+    return subject.kind;
+  }
+  if (/mandala/.test(subject.id)) {
+    return "mandala";
+  }
+  return "";
+}
+// --- subjectKindFor end ---
+
+/**
+ * Subject-specific guidance (kind rule, then `detail`), or "" when none.
+ * Throws for an unknown explicit kind so a typo in bake-config fails tests.
+ */
+// --- subjectGuidanceFor start ---
+export function subjectGuidanceFor(subject) {
+  const kind = subjectKindFor(subject);
+  const parts = [];
+  if (kind) {
+    const rule = SUBJECT_KIND_RULES[kind];
+    if (!rule) {
+      throw new Error(`unknown subject kind ${kind} for ${subject.id}`);
+    }
+    parts.push(rule);
+  }
+  if (subject.detail) {
+    parts.push(subject.detail);
+  }
+  return parts.join(", ");
+}
+// --- subjectGuidanceFor end ---
+
+/**
+ * Image prompt for a slot. Built from the stable subject prompt, the subject
+ * rules above and the style prompt only, never from LLM text, so the archive
+ * is reproducible. Order: style, subject, subject guidance, line-art rule,
+ * shared suffix.
  */
 // --- imagePromptFor start ---
 export function imagePromptFor(slot) {
@@ -107,7 +179,12 @@ export function imagePromptFor(slot) {
     parts.push(stylePrompt);
   }
   parts.push(`coloring page of ${subject.prompt}`);
-  parts.push("black and white line art, no color, no shading, no grayscale, pure outlines only");
+  const guidance = subjectGuidanceFor(subject);
+  if (guidance) {
+    parts.push(guidance);
+  }
+  parts.push(LINE_ART_RULE);
+  parts.push(IMAGE_PROMPT_SUFFIX);
   return parts.join(", ");
 }
 // --- imagePromptFor end ---

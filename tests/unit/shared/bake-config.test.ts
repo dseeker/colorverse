@@ -156,6 +156,126 @@ describe("planDay determinism and coverage (V9)", () => {
   }, 120000);
 });
 
+describe("subject ids are stable (prompt rewrites must not touch them)", () => {
+  it("keeps every group key and subject id in order", () => {
+    const ids = Object.fromEntries(ALL_GROUPS.map(g => [g.key, g.subjects.map(s => s.id)]));
+    expect(ids).toEqual({
+      animals_pets: ["cat", "dog", "rabbit", "owl", "horse", "fish", "turtle", "elephant"],
+      fantasy_unicorns: [
+        "unicorn",
+        "dragon",
+        "fairy",
+        "castle",
+        "mermaid",
+        "wizard",
+        "phoenix",
+        "knight",
+      ],
+      dinosaurs: [
+        "trex",
+        "triceratops",
+        "stegosaurus",
+        "brachiosaurus",
+        "pterodactyl",
+        "baby-dino",
+        "ankylosaurus",
+        "dino-volcano",
+      ],
+      mandalas_patterns: [
+        "lotus-mandala",
+        "sun-mandala",
+        "tribal-pattern",
+        "paisley",
+        "star-mandala",
+        "zen-garden",
+        "kaleidoscope",
+        "round-ornament",
+      ],
+      nature_flowers: [
+        "rose",
+        "sunflower",
+        "oak-tree",
+        "mushrooms",
+        "tulips",
+        "waterfall",
+        "autumn-leaves",
+        "water-lily",
+      ],
+      vehicles_machines: [
+        "race-car",
+        "fire-truck",
+        "steam-train",
+        "airplane",
+        "bicycle",
+        "tractor",
+        "sailboat",
+        "hot-air-balloon",
+      ],
+      space_tech: [
+        "rocket",
+        "ringed-planet",
+        "astronaut",
+        "flying-saucer",
+        "satellite",
+        "friendly-robot",
+        "crescent-moon",
+        "game-controller",
+      ],
+      food_treats: [
+        "cupcake",
+        "ice-cream",
+        "pizza",
+        "fruit-basket",
+        "donut",
+        "pancakes",
+        "lemonade",
+        "cookies",
+      ],
+      places_architecture: [
+        "city-skyline",
+        "stone-bridge",
+        "lighthouse",
+        "windmill",
+        "ancient-temple",
+        "cottage",
+        "street-lanterns",
+        "pagoda",
+      ],
+      sports_music: [
+        "soccer-ball",
+        "basketball",
+        "guitar",
+        "drum-kit",
+        "skateboard",
+        "swimmer",
+        "grand-piano",
+        "tennis",
+      ],
+      kids_preschool: [
+        "letter-a",
+        "numbers-123",
+        "basic-shapes",
+        "teddy-bear",
+        "balloons",
+        "smiling-sun",
+        "toy-blocks",
+        "cartoon-bear",
+      ],
+      holidays_seasons: [
+        "jack-o-lantern",
+        "christmas-tree",
+        "snowman",
+        "birthday-cake",
+        "easter-eggs",
+        "spring-butterflies",
+        "harvest-turkey",
+        "fireworks",
+      ],
+      seasonal: ["spring-daisies", "summer-beach", "autumn-harvest", "winter-snowflake"],
+    });
+  });
+});
+
 describe("archive file ceiling (V11)", () => {
   it("a 31-day month stays under the Pages 20,000 file limit", () => {
     const monthFiles = 31 * filesForDay(IMAGE_CALLS);

@@ -300,7 +300,7 @@ const COLORING_STYLES = {
   "bold-simple": {
     name: "Bold & Easy",
     prompt:
-      "bold thick outlines, heavy line weight, simple clean shapes, easy to color, thick borders, bold line art style, high contrast black lines, no thin lines",
+      "bold thick outlines, heavy line weight, simple clean shapes, easy to color, bold line art style, high contrast black lines, no thin lines",
     description: "Thick, clean outlines perfect for beginners",
   },
   intricate: {
@@ -318,7 +318,7 @@ const COLORING_STYLES = {
   doodle: {
     name: "Doodle & Sketch",
     prompt:
-      "hand-drawn sketchy line art, loose pencil strokes, spontaneous scribbled lines, loose informal drawing style, imperfect hand-drawn lines, rough sketchy outlines, black and white sketch",
+      "hand-drawn sketchy line art, loose clean ink strokes, spontaneous scribbled lines, loose informal drawing style, imperfect hand-drawn lines, loose outlines, black and white sketch",
     description: "Spontaneous, hand-drawn artistic expression with pencil sketch lines",
   },
   whimsical: {
@@ -330,7 +330,7 @@ const COLORING_STYLES = {
   vintage: {
     name: "Vintage & Retro",
     prompt:
-      "vintage art nouveau style, retro classic illustration, ornate decorative borders, antique design aesthetic, old-fashioned ornate details, vintage line art style",
+      "vintage art nouveau style, retro classic illustration, ornate decorative flourishes, antique design aesthetic, old-fashioned ornate details, vintage line art style",
     description: "Nostalgic designs inspired by past eras",
   },
   fantasy: {
@@ -345,7 +345,7 @@ const COLORING_STYLES = {
     alias: "bold-simple",
     name: "Children Friendly",
     prompt:
-      "extra thick outlines, bold heavy lines, simple clean shapes, chunky cartoon style, thick borders, easy to color, large unbroken areas, bold cartoon line art",
+      "extra thick outlines, bold heavy lines, simple clean shapes, chunky cartoon style, easy to color, large unbroken areas, bold cartoon line art",
     description: "Extra simple drawings with thick lines, perfect for young children",
   },
   futuristic: {

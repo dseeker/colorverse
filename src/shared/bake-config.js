@@ -9,7 +9,7 @@
  * remaining neurons spent on flux-2-klein-4b images at 512x512.
  */
 
-export const CONFIG_VERSION = "v4";
+export const CONFIG_VERSION = "v5";
 
 export const POOL_NEURONS_PER_DAY = 10000;
 export const RESERVE_FRACTION = 0.05;
@@ -38,6 +38,11 @@ export const UNIVERSAL_STYLES = [
  * The 12 site categories plus the seasonal group. Each group has 8 subjects
  * (seasonal: 4). Subject ids are stable forever: image prompts are built from
  * `prompt`, never from LLM text, so the archive stays reproducible.
+ *
+ * Optional subject fields read by imagePromptFor (src/shared/bake-core.js):
+ * - `kind`: a key of SUBJECT_KIND_RULES ("figure", "mandala", "sand-garden").
+ *   Ids containing "mandala" get the mandala rule without it.
+ * - `detail`: free-text guidance appended after the kind rule.
  */
 // --- GROUPS start ---
 export const GROUPS = [
@@ -63,12 +68,20 @@ export const GROUPS = [
     subjects: [
       { id: "unicorn", prompt: "a unicorn with a spiraling horn and flowing mane" },
       { id: "dragon", prompt: "a friendly dragon curled around a castle tower" },
-      { id: "fairy", prompt: "a fairy with delicate wings on a flower" },
+      { id: "fairy", prompt: "a fairy with delicate wings on a flower", kind: "figure" },
       { id: "castle", prompt: "a fairytale castle on a hill" },
-      { id: "mermaid", prompt: "a mermaid sitting on a rock" },
-      { id: "wizard", prompt: "a wizard holding a glowing staff" },
+      {
+        id: "mermaid",
+        prompt: "a mermaid with a smiling face and long flowing hair sitting on a rock",
+        kind: "figure",
+      },
+      {
+        id: "wizard",
+        prompt: "a wizard in a pointed hat and long robe holding a magic staff",
+        kind: "figure",
+      },
       { id: "phoenix", prompt: "a phoenix rising with spread wings" },
-      { id: "knight", prompt: "a brave knight on horseback" },
+      { id: "knight", prompt: "a brave knight on horseback", kind: "figure" },
     ],
   },
   {
@@ -77,7 +90,7 @@ export const GROUPS = [
     extraStyles: ["kawaii", "organic", "fantasy", "vintage"],
     subjects: [
       { id: "trex", prompt: "a T-rex standing tall" },
-      { id: "triceratops", prompt: "a triceratops with a frill" },
+      { id: "triceratops", prompt: "a triceratops with three horns and a neck frill" },
       { id: "stegosaurus", prompt: "a stegosaurus with back plates" },
       { id: "brachiosaurus", prompt: "a long-necked brachiosaurus eating leaves" },
       { id: "pterodactyl", prompt: "a pterodactyl flying over mountains" },
@@ -92,11 +105,19 @@ export const GROUPS = [
     extraStyles: ["geometric", "organic", "vintage", "fantasy"],
     subjects: [
       { id: "lotus-mandala", prompt: "a lotus flower mandala" },
-      { id: "sun-mandala", prompt: "a sun mandala with radiating petals" },
+      {
+        id: "sun-mandala",
+        prompt: "a sun mandala, a sun disc at the center ringed by pointed rays and petals",
+      },
       { id: "tribal-pattern", prompt: "a tribal pattern with bold shapes" },
       { id: "paisley", prompt: "paisley shapes arranged in a circle" },
       { id: "star-mandala", prompt: "a star-shaped mandala" },
-      { id: "zen-garden", prompt: "a zen garden with stones and rippled sand" },
+      {
+        id: "zen-garden",
+        prompt:
+          "a Japanese zen rock garden, three large stones circled by rippled lines in raked sand",
+        kind: "sand-garden",
+      },
       { id: "kaleidoscope", prompt: "a kaleidoscope pattern of diamonds" },
       { id: "round-ornament", prompt: "a decorative round ornament with swirls" },
     ],
@@ -185,8 +206,8 @@ export const GROUPS = [
       { id: "basketball", prompt: "a basketball and hoop" },
       { id: "guitar", prompt: "an acoustic guitar" },
       { id: "drum-kit", prompt: "a drum kit" },
-      { id: "skateboard", prompt: "a skateboarder doing a trick" },
-      { id: "swimmer", prompt: "a swimmer in a pool" },
+      { id: "skateboard", prompt: "a skateboarder doing a trick", kind: "figure" },
+      { id: "swimmer", prompt: "a swimmer in a pool", kind: "figure" },
       { id: "grand-piano", prompt: "a grand piano with music notes" },
       { id: "tennis", prompt: "a tennis racket and ball" },
     ],
@@ -197,7 +218,7 @@ export const GROUPS = [
     extraStyles: ["kawaii", "whimsical", "geometric", "fantasy", "organic", "futuristic"],
     universalOverride: ["bold-simple", "minimalist", "doodle", "mosaic"],
     subjects: [
-      { id: "letter-a", prompt: "the letter A with a big red apple" },
+      { id: "letter-a", prompt: "the letter A with a big apple" },
       { id: "numbers-123", prompt: "the numbers 1, 2 and 3 with cute animals" },
       { id: "basic-shapes", prompt: "a circle, square and triangle with happy faces" },
       { id: "teddy-bear", prompt: "a teddy bear wearing a bow" },
