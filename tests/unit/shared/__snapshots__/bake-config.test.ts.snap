@@ -1,0 +1,11 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`planDay determinism and coverage (V9) > golden: 2027-01-01 first five tier-1 slots 1`] = `
+[
+  "horse",
+  "fish",
+  "cat",
+  "rabbit",
+  "elephant",
+]
+`;
