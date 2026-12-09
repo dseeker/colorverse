@@ -1,0 +1,301 @@
+import { describe, it, expect } from "vitest";
+import worker from "../src/index.js";
+import {
+  BAKE_TEXT_MODEL,
+  BAKE_STAGE_TTL_SECONDS,
+  freshState,
+  jpegSize,
+  loadState,
+  maxImages,
+  runBakeTick,
+  stagedKey,
+  stateKey,
+} from "../src/bake.js";
+import { CF_AI_MODEL } from "../../shared/constants.js";
+import { textBatches, orderSlots, slotKey } from "../../../src/shared/bake-core.js";
+import { planDay, IMAGE_CALLS, USABLE_NEURONS } from "../../../src/shared/bake-config.js";
+
+const BASE = "https://image-proxy.example.com";
+const DAY = "2026-12-09";
+const NOW = new Date(`${DAY}T10:00:00Z`);
+
+/* ---- helpers ---- */
+
+// --- fakeJpeg start ---
+function fakeJpeg(width: number, height: number): Uint8Array {
+  const bytes = new Uint8Array(32);
+  bytes.set([
+    0xff,
+    0xd8,
+    0xff,
+    0xc0,
+    0x00,
+    0x11,
+    0x08,
+    height >> 8,
+    height & 0xff,
+    width >> 8,
+    width & 0xff,
+    0x03,
+  ]);
+  return bytes;
+}
+// --- fakeJpeg end ---
+
+// --- makeKV start ---
+function makeKV() {
+  const values = new Map<string, any>();
+  const puts: Array<{ key: string; opts?: any }> = [];
+  return {
+    values,
+    puts,
+    async get(key: string) {
+      return values.has(key) ? values.get(key) : null;
+    },
+    async put(key: string, value: any, opts?: any) {
+      values.set(key, value);
+      puts.push({ key, opts });
+    },
+  };
+}
+// --- makeKV end ---
+
+// --- allTextItems start ---
+function allTextItems(): Record<string, { title: string; description: string }> {
+  const subjects = textBatches()
+    .flat()
+    .flatMap((group: any) => group.subjects);
+  return Object.fromEntries(
+    subjects.map((s: any) => [
+      s.id,
+      { title: `Title ${s.id}`, description: `A coloring page of ${s.id}.` },
+    ])
+  );
+}
+// --- allTextItems end ---
+
+// --- makeAI start ---
+function makeAI(options: { text?: string; imageError?: string } = {}) {
+  const calls: Array<{ model: string; input: any }> = [];
+  return {
+    calls,
+    async run(model: string, input: any) {
+      calls.push({ model, input });
+      if (model === BAKE_TEXT_MODEL) {
+        const response = options.text ?? JSON.stringify({ items: allTextItems() });
+        return { response };
+      }
+      if (options.imageError) {
+        throw new Error(options.imageError);
+      }
+      return { image: btoa(String.fromCharCode(...fakeJpeg(512, 512))) };
+    },
+  };
+}
+// --- makeAI end ---
+
+// --- makeEnv start ---
+function makeEnv(
+  ai: ReturnType<typeof makeAI>,
+  kv: ReturnType<typeof makeKV>,
+  extra: Record<string, string> = {}
+) {
+  return { AI: ai, IMAGE_CACHE: kv, ALLOWED_ORIGINS: "*", ...extra };
+}
+// --- makeEnv end ---
+
+// --- seedState start ---
+async function seedState(kv: ReturnType<typeof makeKV>, patch: Record<string, unknown> = {}) {
+  const state: any = freshState(DAY);
+  state.textDone = textBatches().map((_: unknown, i: number) => i);
+  Object.assign(state, patch);
+  await kv.put(stateKey(DAY), JSON.stringify(state));
+  return state;
+}
+// --- seedState end ---
+
+// --- fetchWorker start ---
+function fetchWorker(path: string, env: any) {
+  return worker.fetch(new Request(`${BASE}${path}`), env, { waitUntil: () => {} } as any);
+}
+// --- fetchWorker end ---
+
+describe("text step", () => {
+  it("stores the catalog for batch 0 and advances textDone", async () => {
+    const kv = makeKV();
+    const ai = makeAI();
+    const result: any = await runBakeTick(makeEnv(ai, kv), NOW);
+    expect(result.step).toBe("text");
+    expect(ai.calls).toHaveLength(1);
+    expect(ai.calls[0].model).toBe(BAKE_TEXT_MODEL);
+    const state = await loadState(kv, DAY);
+    expect(state.textDone).toEqual([0]);
+    expect(state.textSpent).toBe(86);
+    expect(state.catalog[textBatches()[0][0].key]).toBeDefined();
+  });
+
+  it("falls back after two invalid replies", async () => {
+    const kv = makeKV();
+    const env = makeEnv(makeAI({ text: "not json" }), kv);
+    const first: any = await runBakeTick(env, NOW);
+    expect(first.outcome).toBe("retry");
+    expect((await loadState(kv, DAY)).textDone).toEqual([]);
+    const second: any = await runBakeTick(env, NOW);
+    expect(second.outcome).toBe("fallback-invalid");
+    const state = await loadState(kv, DAY);
+    expect(state.textDone).toEqual([0]);
+    expect(state.catalog[textBatches()[0][0].key]).toBeDefined();
+  });
+});
+
+describe("image step", () => {
+  it("stages JPEGs with the 3-day TTL and records their size", async () => {
+    const kv = makeKV();
+    const ai = makeAI();
+    await seedState(kv);
+    const env = makeEnv(ai, kv, { BAKE_MAX_IMAGES: "2" });
+    await runBakeTick(env, NOW);
+    const imageCalls = ai.calls.filter(c => c.model === CF_AI_MODEL);
+    expect(imageCalls).toHaveLength(2);
+    const [first, second] = orderSlots(planDay(DAY));
+    const state = await loadState(kv, DAY);
+    expect(state.slots[slotKey(first)]).toMatchObject({ status: "ok", width: 512, height: 512 });
+    expect(state.slots[slotKey(second)]).toMatchObject({ status: "ok", width: 512, height: 512 });
+    const staged = kv.puts.filter(p => p.key.startsWith(`bake/${DAY}/`));
+    expect(staged).toHaveLength(2);
+    expect(staged[0].opts).toEqual({ expirationTtl: BAKE_STAGE_TTL_SECONDS });
+    expect(BAKE_STAGE_TTL_SECONDS).toBe(259200);
+    expect(kv.values.get(stagedKey(DAY, slotKey(first)))).toBeInstanceOf(Uint8Array);
+  });
+
+  it("stops before the daily budget is exceeded", async () => {
+    const kv = makeKV();
+    const ai = makeAI();
+    await seedState(kv, { spent: USABLE_NEURONS - 10 });
+    await runBakeTick(makeEnv(ai, kv), NOW);
+    expect(ai.calls.filter(c => c.model === CF_AI_MODEL)).toHaveLength(0);
+    const [first] = orderSlots(planDay(DAY));
+    const state = await loadState(kv, DAY);
+    expect(state.slots[slotKey(first)]).toEqual({
+      status: "absent",
+      attempts: 0,
+      reason: "budget",
+    });
+  });
+
+  it("marks a slot absent with reason quota when the quota is exhausted", async () => {
+    const kv = makeKV();
+    await seedState(kv);
+    await runBakeTick(
+      makeEnv(makeAI({ imageError: "daily quota exceeded" }), kv, { BAKE_MAX_IMAGES: "1" }),
+      NOW
+    );
+    const [first] = orderSlots(planDay(DAY));
+    const state = await loadState(kv, DAY);
+    expect(state.slots[slotKey(first)]).toMatchObject({ status: "absent", reason: "quota" });
+  });
+
+  it("keeps a generic failure pending until its attempts run out", async () => {
+    const kv = makeKV();
+    await seedState(kv);
+    await runBakeTick(
+      makeEnv(makeAI({ imageError: "upstream 500" }), kv, { BAKE_MAX_IMAGES: "1" }),
+      NOW
+    );
+    const [first] = orderSlots(planDay(DAY));
+    const state = await loadState(kv, DAY);
+    expect(state.slots[slotKey(first)]).toMatchObject({
+      status: "pending",
+      attempts: 1,
+      lastError: "upstream 500",
+    });
+  });
+});
+
+describe("settled days", () => {
+  it("writes nothing once every planned slot is settled", async () => {
+    const kv = makeKV();
+    const settled: any = freshState(DAY);
+    settled.textDone = textBatches().map((_: unknown, i: number) => i);
+    for (const slot of orderSlots(planDay(DAY))) {
+      settled.slots[slotKey(slot)] = { status: "ok", attempts: 1 };
+    }
+    await kv.put(stateKey(DAY), JSON.stringify(settled));
+    kv.puts.length = 0;
+    const ai = makeAI();
+    const result: any = await runBakeTick(makeEnv(ai, kv), NOW);
+    expect(result.step).toBe("done");
+    expect(kv.puts).toHaveLength(0);
+    expect(ai.calls).toHaveLength(0);
+  });
+});
+
+describe("maxImages", () => {
+  it("reads BAKE_MAX_IMAGES and caps it at the planned count", () => {
+    expect(maxImages({ BAKE_MAX_IMAGES: "5" })).toBe(5);
+    expect(maxImages({})).toBe(IMAGE_CALLS);
+    expect(maxImages({ BAKE_MAX_IMAGES: "0" })).toBe(IMAGE_CALLS);
+    expect(maxImages({ BAKE_MAX_IMAGES: "9999" })).toBe(IMAGE_CALLS);
+  });
+});
+
+describe("jpegSize", () => {
+  it("reads width and height from the SOF marker", () => {
+    expect(jpegSize(fakeJpeg(512, 512))).toEqual({ width: 512, height: 512 });
+    expect(jpegSize(fakeJpeg(640, 480))).toEqual({ width: 640, height: 480 });
+  });
+
+  it("returns nulls when there is no SOF marker", () => {
+    expect(jpegSize(new Uint8Array([1, 2, 3]))).toEqual({ width: null, height: null });
+  });
+});
+
+describe("routes", () => {
+  it("serves status for a valid day", async () => {
+    const kv = makeKV();
+    await seedState(kv);
+    const res = await fetchWorker(`/bake/status?day=${DAY}`, makeEnv(makeAI(), kv));
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(body.day).toBe(DAY);
+    expect(body.plannedImages).toBe(IMAGE_CALLS);
+    expect(body.complete).toBe(false);
+  });
+
+  it("rejects a malformed day", async () => {
+    const res = await fetchWorker("/bake/status?day=yesterday", makeEnv(makeAI(), makeKV()));
+    expect(res.status).toBe(400);
+  });
+
+  it("returns 404 for a file that is not staged", async () => {
+    const res = await fetchWorker(`/bake/file?day=${DAY}&key=missing`, makeEnv(makeAI(), makeKV()));
+    expect(res.status).toBe(404);
+  });
+
+  it("serves a staged JPEG", async () => {
+    const kv = makeKV();
+    await kv.put(stagedKey(DAY, "owl/a__classic"), fakeJpeg(512, 512));
+    const res = await fetchWorker(
+      `/bake/file?day=${DAY}&key=owl/a__classic`,
+      makeEnv(makeAI(), kv)
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("image/jpeg");
+  });
+});
+
+describe("scheduled", () => {
+  it("runs one bake tick per cron event", async () => {
+    const kv = makeKV();
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => waits.push(p) };
+    await worker.scheduled(
+      { scheduledTime: NOW.getTime() } as any,
+      makeEnv(makeAI(), kv),
+      ctx as any
+    );
+    await Promise.all(waits);
+    const state = await loadState(kv, DAY);
+    expect(state.textDone).toEqual([0]);
+  });
+});

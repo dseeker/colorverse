@@ -10,7 +10,7 @@ import {
   parseCatalogBatch,
   textBatches,
   canSpendText,
-} from "../../scripts/lib/bake-core.js";
+} from "../../src/shared/bake-core.js";
 import { planDay, GROUPS, SEASONAL_GROUP } from "../../src/shared/bake-config.js";
 
 describe("createBudget (V10 guard)", () => {

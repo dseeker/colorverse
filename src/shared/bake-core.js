@@ -2,14 +2,14 @@
  * Pure helpers for the daily bake (prebake-plan-v4 sections 3, 7, 8).
  * No network, no filesystem: everything here is unit-tested.
  */
-import { COLORING_STYLES } from "../../src/shared/prompts.js";
+import { COLORING_STYLES } from "./prompts.js";
 import {
   GROUPS,
   SEASONAL_GROUP,
   NEURONS_PER_IMAGE,
   TEXT_CAP_NEURONS,
   USABLE_NEURONS,
-} from "../../src/shared/bake-config.js";
+} from "./bake-config.js";
 
 const ALL_GROUPS = [...GROUPS, SEASONAL_GROUP];
 
@@ -179,3 +179,27 @@ export function canSpendText(textSpent, estimate = 86, cap = TEXT_CAP_NEURONS) {
   return textSpent + estimate <= cap;
 }
 // --- canSpendText end ---
+
+// --- textSystemPrompt start ---
+export function textSystemPrompt() {
+  return (
+    "You write short catalog entries for a children's and adult coloring-page site. " +
+    'Reply with ONLY a JSON object: {"items": {"<subjectId>": {"title": "...", "description": "..."}}}. ' +
+    "Titles are 2 to 6 words. Descriptions are one friendly sentence of 5 to 25 words. " +
+    "Never mention art styles, colours or drawing techniques."
+  );
+}
+// --- textSystemPrompt end ---
+
+// --- textUserPrompt start ---
+export function textUserPrompt(groups) {
+  const lines = [];
+  for (const group of groups) {
+    lines.push(`Category: ${group.title}`);
+    for (const subject of group.subjects) {
+      lines.push(`- subjectId "${subject.id}": ${subject.prompt}`);
+    }
+  }
+  return lines.join("\n");
+}
+// --- textUserPrompt end ---

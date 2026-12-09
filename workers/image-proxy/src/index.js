@@ -27,6 +27,7 @@ import {
   ONDEMAND_NEURONS_PER_DAY,
 } from "../../shared/constants.js";
 import { corsHeaders, fetchWithTimeout, stringToHash } from "../../shared/utils.js";
+import { runBakeTick, serveBakeRoute } from "./bake.js";
 
 const IMAGE_CACHE_TTL = 60 * 60 * 24 * 7; // 7 days
 
@@ -430,6 +431,11 @@ export default {
       return await serveSiteData(request, env, ctx, cors);
     }
 
+    // Daily bake staging, pulled by the GitHub Action
+    if (url.pathname.startsWith("/bake/")) {
+      return await serveBakeRoute(request, url, env, cors);
+    }
+
     // KV-cached image route
     if (url.pathname === "/image") {
       return await serveCachedImage(request, url, env, ctx);
@@ -501,4 +507,10 @@ export default {
 
     return response;
   },
+
+  // --- scheduled start ---
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runBakeTick(env, new Date(event.scheduledTime)));
+  },
+  // --- scheduled end ---
 };

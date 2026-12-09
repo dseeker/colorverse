@@ -1,0 +1,366 @@
+/**
+ * Scheduled daily bake for the image-proxy Worker (prebake-plan-v4, Worker route).
+ *
+ * Runs on a five-minute cron. Each tick does a small, resumable batch: one text batch
+ * (gemma-4 through the AI binding) until the catalog is done, then up to
+ * BAKE_TICK_IMAGE_CALLS image calls (flux-2-klein-4b). Images are staged in
+ * IMAGE_CACHE with a 3-day TTL; the GitHub Action pulls them through the public
+ * /bake/* routes and publishes the monthly archive.
+ *
+ * Budget: the day's ledger (text + images) lives in the state record and is
+ * checked before every call. BAKE_MAX_IMAGES caps image calls per day (used for
+ * smoke tests); it defaults to the planned 349.
+ */
+import {
+  CONFIG_VERSION,
+  IMAGE_CALLS,
+  IMAGE_SIZE,
+  NEURONS_PER_IMAGE,
+  USABLE_NEURONS,
+  planDay,
+} from "../../../src/shared/bake-config.js";
+import {
+  createBudget,
+  orderSlots,
+  maxAttemptsForTier,
+  slotKey,
+  imagePromptFor,
+  parseCatalogBatch,
+  textBatches,
+  canSpendText,
+  textSystemPrompt,
+  textUserPrompt,
+} from "../../../src/shared/bake-core.js";
+import { CF_AI_MODEL } from "../../shared/constants.js";
+
+export const BAKE_TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+export const BAKE_STAGE_TTL_SECONDS = 3 * 24 * 60 * 60;
+export const BAKE_TICK_IMAGE_CALLS = 8;
+export const BAKE_TEXT_CALL_ESTIMATE = 86;
+const TEXT_BATCH_ATTEMPTS = 2;
+
+// --- utcDay start ---
+export function utcDay(date) {
+  return date.toISOString().slice(0, 10);
+}
+// --- utcDay end ---
+
+// --- stateKey start ---
+export function stateKey(day) {
+  return `bake:${day}:state`;
+}
+// --- stateKey end ---
+
+// --- stagedKey start ---
+export function stagedKey(day, key) {
+  return `bake/${day}/${key}`;
+}
+// --- stagedKey end ---
+
+// --- freshState start ---
+export function freshState(day) {
+  return {
+    day,
+    configVersion: CONFIG_VERSION,
+    textDone: [],
+    textAttempts: {},
+    textSpent: 0,
+    spent: 0,
+    calls: 0,
+    catalog: {},
+    slots: {},
+    updatedAt: null,
+  };
+}
+// --- freshState end ---
+
+// --- loadState start ---
+export async function loadState(kv, day) {
+  const raw = await kv.get(stateKey(day));
+  return raw ? JSON.parse(raw) : freshState(day);
+}
+// --- loadState end ---
+
+// --- saveState start ---
+export async function saveState(kv, state, now) {
+  state.updatedAt = now.toISOString();
+  await kv.put(stateKey(state.day), JSON.stringify(state));
+}
+// --- saveState end ---
+
+// --- maxImages start ---
+export function maxImages(env) {
+  const configured = Number(env.BAKE_MAX_IMAGES);
+  return Number.isFinite(configured) && configured > 0
+    ? Math.min(configured, IMAGE_CALLS)
+    : IMAGE_CALLS;
+}
+// --- maxImages end ---
+
+// --- isSettled start ---
+export function isSettled(state) {
+  return orderSlots(planDay(state.day)).every(slot => {
+    const row = state.slots[slotKey(slot)];
+    return row && (row.status === "ok" || row.status === "absent");
+  });
+}
+// --- isSettled end ---
+
+// --- fallbackText start ---
+export function fallbackText(subject) {
+  const words = subject.prompt.split(" ").slice(0, 4).join(" ");
+  return {
+    title: words.charAt(0).toUpperCase() + words.slice(1),
+    description: `A coloring page of ${subject.prompt}.`,
+  };
+}
+// --- fallbackText end ---
+
+// --- buildMultipart start ---
+export function buildMultipart(fields) {
+  const boundary = `----cvBoundary${Math.random().toString(16).slice(2)}`;
+  let text = "";
+  for (const [name, value] of Object.entries(fields)) {
+    text += `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+  }
+  text += `--${boundary}--\r\n`;
+  const bytes = new TextEncoder().encode(text);
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+  return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+}
+// --- buildMultipart end ---
+
+// --- base64ToBytes start ---
+export function base64ToBytes(b64) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+// --- base64ToBytes end ---
+
+// --- jpegSize start ---
+export function jpegSize(bytes) {
+  for (let i = 2; i + 9 < bytes.length; i += 1) {
+    const marker = bytes[i + 1];
+    if (
+      bytes[i] === 0xff &&
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc
+    ) {
+      return {
+        height: (bytes[i + 5] << 8) | bytes[i + 6],
+        width: (bytes[i + 7] << 8) | bytes[i + 8],
+      };
+    }
+  }
+  return { width: null, height: null };
+}
+// --- jpegSize end ---
+
+// --- generateImage start ---
+export async function generateImage(env, prompt) {
+  const { body, contentType } = buildMultipart({
+    prompt,
+    width: String(IMAGE_SIZE),
+    height: String(IMAGE_SIZE),
+  });
+  const response = await env.AI.run(CF_AI_MODEL, { multipart: { body, contentType } });
+  if (!response?.image) {
+    throw new Error("no image in AI response");
+  }
+  const bytes = base64ToBytes(response.image);
+  return { bytes, ...jpegSize(bytes) };
+}
+// --- generateImage end ---
+
+// --- callText start ---
+export async function callText(env, batch) {
+  const messages = [
+    { role: "system", content: textSystemPrompt() },
+    { role: "user", content: textUserPrompt(batch) },
+  ];
+  const result = await env.AI.run(BAKE_TEXT_MODEL, { messages, max_tokens: 2500 });
+  return result?.response ?? result?.choices?.[0]?.message?.content ?? "";
+}
+// --- callText end ---
+
+// --- fillGroupsFromFallback start ---
+export function fillGroupsFromFallback(state, batch) {
+  for (const group of batch) {
+    state.catalog[group.key] = Object.fromEntries(group.subjects.map(s => [s.id, fallbackText(s)]));
+  }
+}
+// --- fillGroupsFromFallback end ---
+
+// --- runTextStep start ---
+export async function runTextStep(env, state) {
+  const batchIndex = state.textDone.length;
+  const batch = textBatches()[batchIndex];
+  const expected = batch.flatMap(g => g.subjects.map(s => s.id));
+  if (!canSpendText(state.textSpent, BAKE_TEXT_CALL_ESTIMATE)) {
+    fillGroupsFromFallback(state, batch);
+    state.textDone.push(batchIndex);
+    return { batchIndex, outcome: "fallback-budget" };
+  }
+  state.textSpent += BAKE_TEXT_CALL_ESTIMATE;
+  state.spent += BAKE_TEXT_CALL_ESTIMATE;
+  let parsed;
+  try {
+    parsed = parseCatalogBatch(await callText(env, batch), expected);
+  } catch (err) {
+    parsed = { ok: false, items: {}, errors: [err.message] };
+  }
+  if (parsed.ok) {
+    for (const group of batch) {
+      state.catalog[group.key] = Object.fromEntries(
+        group.subjects.map(s => [s.id, parsed.items[s.id]])
+      );
+    }
+    state.textDone.push(batchIndex);
+    return { batchIndex, outcome: "ok" };
+  }
+  const attempts = (state.textAttempts[batchIndex] ?? 0) + 1;
+  state.textAttempts[batchIndex] = attempts;
+  if (attempts >= TEXT_BATCH_ATTEMPTS) {
+    fillGroupsFromFallback(state, batch);
+    state.textDone.push(batchIndex);
+    return { batchIndex, outcome: "fallback-invalid", errors: parsed.errors };
+  }
+  return { batchIndex, outcome: "retry", errors: parsed.errors };
+}
+// --- runTextStep end ---
+
+// --- attemptSlot start ---
+export async function attemptSlot(env, state, day, slot) {
+  const key = slotKey(slot);
+  const current = state.slots[key] ?? { status: "pending", attempts: 0 };
+  current.attempts += 1;
+  try {
+    const image = await generateImage(env, imagePromptFor(slot));
+    await env.IMAGE_CACHE.put(stagedKey(day, key), image.bytes, {
+      expirationTtl: BAKE_STAGE_TTL_SECONDS,
+    });
+    current.status = "ok";
+    current.width = image.width;
+    current.height = image.height;
+  } catch (err) {
+    current.lastError = String(err.message).slice(0, 200);
+    if (/quota|429|exceed/i.test(err.message)) {
+      current.status = "absent";
+      current.reason = "quota";
+    } else if (current.attempts >= maxAttemptsForTier(slot.tier)) {
+      current.status = "absent";
+      current.reason = "failed";
+    }
+  }
+  state.slots[key] = current;
+  return current;
+}
+// --- attemptSlot end ---
+
+// --- runImageStep start ---
+export async function runImageStep(env, state, day) {
+  const cap = maxImages(env);
+  const budget = createBudget({ initialSpent: state.spent, usable: USABLE_NEURONS });
+  const pending = orderSlots(planDay(day)).filter(slot => {
+    const current = state.slots[slotKey(slot)];
+    return !current || current.status === "pending";
+  });
+  const jobs = [];
+  for (const slot of pending) {
+    if (jobs.length >= BAKE_TICK_IMAGE_CALLS || state.calls >= cap) {
+      break;
+    }
+    if (!budget.canSpendImage()) {
+      state.slots[slotKey(slot)] = { status: "absent", attempts: 0, reason: "budget" };
+      continue;
+    }
+    budget.spend(NEURONS_PER_IMAGE);
+    state.calls += 1;
+    state.spent = budget.spent;
+    jobs.push(slot);
+  }
+  await Promise.all(jobs.map(slot => attemptSlot(env, state, day, slot)));
+  return { attempted: jobs.length, spent: state.spent };
+}
+// --- runImageStep end ---
+
+// --- runBakeTick start ---
+export async function runBakeTick(env, now = new Date()) {
+  if (!env.AI || !env.IMAGE_CACHE) {
+    return { skipped: "missing AI or IMAGE_CACHE binding" };
+  }
+  const day = utcDay(now);
+  const state = await loadState(env.IMAGE_CACHE, day);
+  let summary;
+  if (state.textDone.length < textBatches().length) {
+    summary = { step: "text", ...(await runTextStep(env, state)) };
+  } else if (!isSettled(state)) {
+    summary = { step: "images", ...(await runImageStep(env, state, day)) };
+  } else {
+    // Settled days write nothing: KV allows 1,000 writes per day.
+    return { day, step: "done", calls: state.calls, spent: state.spent };
+  }
+  await saveState(env.IMAGE_CACHE, state, now);
+  return { day, ...summary, calls: state.calls, spent: state.spent };
+}
+// --- runBakeTick end ---
+
+// --- statusPayload start ---
+export function statusPayload(state) {
+  const planned = orderSlots(planDay(state.day));
+  const complete = planned.every(slot => {
+    const row = state.slots[slotKey(slot)];
+    return row && (row.status === "ok" || row.status === "absent");
+  });
+  return { ...state, complete, plannedImages: planned.length };
+}
+// --- statusPayload end ---
+
+// --- serveStagedImage start ---
+export async function serveStagedImage(env, day, key, cors) {
+  const bytes = await env.IMAGE_CACHE.get(stagedKey(day, key), "arrayBuffer");
+  if (!bytes) {
+    return new Response("not staged", { status: 404, headers: cors });
+  }
+  return new Response(bytes, {
+    status: 200,
+    headers: { ...cors, "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400" },
+  });
+}
+// --- serveStagedImage end ---
+
+// --- serveBakeRoute start ---
+export async function serveBakeRoute(request, url, env, cors) {
+  const day = url.searchParams.get("day") ?? "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    return new Response(JSON.stringify({ error: "bad day" }), {
+      status: 400,
+      headers: { ...cors, "Content-Type": "application/json" },
+    });
+  }
+  if (url.pathname === "/bake/status") {
+    const state = await loadState(env.IMAGE_CACHE, day);
+    return new Response(JSON.stringify(statusPayload(state)), {
+      status: 200,
+      headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  }
+  if (url.pathname === "/bake/file") {
+    const key = url.searchParams.get("key") ?? "";
+    return serveStagedImage(env, day, key, cors);
+  }
+  return new Response("not found", { status: 404, headers: cors });
+}
+// --- serveBakeRoute end ---

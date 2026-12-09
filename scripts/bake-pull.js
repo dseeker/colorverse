@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+/**
+ * Pulls one day's staged bake from the image-proxy Worker (GET /bake/status and
+ * GET /bake/file) and writes the archive day folder: 512 px grayscale WebP
+ * images, manifest.json and catalog.json. Staged JPEGs expire after 3 days, so
+ * the pull has to run before then.
+ *
+ * Usage: node scripts/bake-pull.js --date YYYY-MM-DD --out archive/YYYY-MM/YYYY-MM-DD
+ *        (defaults: yesterday UTC, and the archive path for that date)
+ */
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import sharp from "sharp";
+import { planDay, CONFIG_VERSION, IMAGE_SIZE } from "../src/shared/bake-config.js";
+import { orderSlots, slotKey } from "../src/shared/bake-core.js";
+
+export const DEFAULT_BASE = "https://colorverse-image-proxy.daniel-bca.workers.dev";
+const PULL_CONCURRENCY = 8;
+
+// --- yesterdayUtc start ---
+export function yesterdayUtc(now = new Date()) {
+  return new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+// --- yesterdayUtc end ---
+
+// --- toWebp start ---
+export async function toWebp(jpegBytes) {
+  return sharp(jpegBytes)
+    .resize(IMAGE_SIZE, IMAGE_SIZE, { fit: "cover" })
+    .grayscale()
+    .webp({ quality: 82 })
+    .toBuffer();
+}
+// --- toWebp end ---
+
+// --- countStatuses start ---
+export function countStatuses(rows) {
+  const ok = rows.filter(row => row.status === "ok").length;
+  return { ok, absent: rows.length - ok };
+}
+// --- countStatuses end ---
+
+// --- buildManifest start ---
+export function buildManifest(state, day) {
+  const slots = orderSlots(planDay(day)).map(slot => {
+    const key = slotKey(slot);
+    const row = state.slots?.[key];
+    const ok = row?.status === "ok";
+    return {
+      key,
+      group: slot.group,
+      subjectId: slot.subjectId,
+      style: slot.style === "" ? "classic" : slot.style,
+      tier: slot.tier,
+      status: ok ? "ok" : "absent",
+      file: ok ? `${key}.webp` : null,
+      attempts: row?.attempts ?? 0,
+      reason: ok ? null : (row?.reason ?? "unsettled"),
+    };
+  });
+  return {
+    date: day,
+    configVersion: CONFIG_VERSION,
+    complete: Boolean(state.complete),
+    counts: countStatuses(slots),
+    slots,
+  };
+}
+// --- buildManifest end ---
+
+// --- fetchOrThrow start ---
+export async function fetchOrThrow(fetchImpl, url) {
+  const res = await fetchImpl(url);
+  if (!res.ok) {
+    throw new Error(`${url} -> HTTP ${res.status}`);
+  }
+  return res;
+}
+// --- fetchOrThrow end ---
+
+// --- pullImage start ---
+export async function pullImage(fetchImpl, base, day, row, outDir) {
+  const url = `${base}/bake/file?day=${day}&key=${encodeURIComponent(row.key)}`;
+  const res = await fetchImpl(url);
+  if (!res.ok) {
+    row.status = "absent";
+    row.file = null;
+    row.reason = "missing-stage";
+    return;
+  }
+  const webp = await toWebp(Buffer.from(await res.arrayBuffer()));
+  const target = path.join(outDir, row.file);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, webp);
+}
+// --- pullImage end ---
+
+// --- pullDay start ---
+export async function pullDay({ base = DEFAULT_BASE, day, outDir, fetchImpl = fetch }) {
+  const state = await (await fetchOrThrow(fetchImpl, `${base}/bake/status?day=${day}`)).json();
+  const manifest = buildManifest(state, day);
+  const ready = manifest.slots.filter(row => row.status === "ok");
+  for (let i = 0; i < ready.length; i += PULL_CONCURRENCY) {
+    await Promise.all(
+      ready.slice(i, i + PULL_CONCURRENCY).map(row => pullImage(fetchImpl, base, day, row, outDir))
+    );
+  }
+  manifest.counts = countStatuses(manifest.slots);
+  await fs.mkdir(outDir, { recursive: true });
+  await fs.writeFile(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2));
+  await fs.writeFile(
+    path.join(outDir, "catalog.json"),
+    JSON.stringify({ date: day, groups: state.catalog ?? {} }, null, 2)
+  );
+  return { date: day, outDir, complete: manifest.complete, counts: manifest.counts };
+}
+// --- pullDay end ---
+
+// --- parseArgs start ---
+export function parseArgs(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    args[argv[i].replace(/^--/, "")] = argv[i + 1];
+  }
+  return args;
+}
+// --- parseArgs end ---
+
+// --- main start ---
+export async function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
+  const day = args.date ?? yesterdayUtc();
+  const outDir = args.out ?? path.join("archive", day.slice(0, 7), day);
+  const summary = await pullDay({ base: args.base ?? DEFAULT_BASE, day, outDir });
+  process.stdout.write(`${JSON.stringify(summary)}\n`);
+  return summary;
+}
+// --- main end ---
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch(err => {
+    console.error(err.message);
+    process.exit(1);
+  });
+}

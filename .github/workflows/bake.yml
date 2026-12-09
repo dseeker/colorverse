@@ -1,8 +1,10 @@
 name: Daily bake
 
-# Plan v4 section 8. Runs on free ubuntu-latest runners (public repo).
-# Main run 00:23 UTC (just after the 00:00 neuron reset). Resume run 03:47 UTC
-# only does work if today is still incomplete. Manual dispatch for tests.
+# Plan v4 section 8. The image-proxy Worker bakes each UTC day from 00:00 (every
+# 5 minutes, staged in KV). This job pulls the previous day from the Worker's
+# public /bake routes and publishes the monthly archive. Free ubuntu-latest
+# runners (public repo). Main run 00:23 UTC; resume run 03:47 UTC pulls again
+# if the day was not complete. Manual dispatch takes a date.
 on:
   schedule:
     - cron: "23 0 * * *"
@@ -10,17 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       date:
-        description: "Bake day (YYYY-MM-DD), default today UTC"
+        description: "Archive day to pull (YYYY-MM-DD), default yesterday UTC"
         required: false
         default: ""
-      limit:
-        description: "Image calls to make (0 = full day). Use 5 for a smoke test."
-        required: false
-        default: "0"
-      text_only:
-        description: "Text batches only"
-        required: false
-        default: "false"
 
 concurrency:
   group: bake
@@ -35,7 +29,7 @@ jobs:
     timeout-minutes: 90
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BAKE_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -50,7 +44,7 @@ jobs:
         id: day
         run: |
           D="${{ inputs.date }}"
-          [ -n "$D" ] || D=$(date -u +%F)
+          [ -n "$D" ] || D=$(date -u -d yesterday +%F)
           M=${D:0:7}
           echo "date=$D" >> "$GITHUB_OUTPUT"
           echo "month=$M" >> "$GITHUB_OUTPUT"
@@ -73,13 +67,9 @@ jobs:
         if: steps.day.outputs.skip == 'false'
         run: node scripts/archive.js sync --dir "archive/${{ steps.day.outputs.month }}" --base "https://colorverse-archive-${{ steps.day.outputs.month }}.pages.dev"
 
-      - name: Bake the day
+      - name: Pull the day from the Worker
         if: steps.day.outputs.skip == 'false'
-        run: |
-          ARGS="--date ${{ steps.day.outputs.date }} --out archive/${{ steps.day.outputs.month }}/${{ steps.day.outputs.date }} --limit ${{ inputs.limit || '0' }}"
-          if [ "${{ inputs.text_only }}" = "true" ]; then ARGS="$ARGS --text-only"; fi
-          if [ "${{ inputs.limit || '0' }}" = "0" ]; then ARGS="${ARGS/--limit 0/}"; fi
-          node scripts/bake.js $ARGS | tee bake-result.json
+        run: node scripts/bake-pull.js --date "${{ steps.day.outputs.date }}" --out "archive/${{ steps.day.outputs.month }}/${{ steps.day.outputs.date }}" | tee bake-result.json
 
       - name: Index and deploy the month archive
         if: steps.day.outputs.skip == 'false'
@@ -91,7 +81,7 @@ jobs:
           npx --yes wrangler@4 pages deploy "archive/$M" --project-name "colorverse-archive-$M" --branch main --commit-dirty=true
 
       - name: Verify the public files
-        if: steps.day.outputs.skip == 'false' && inputs.text_only != 'true'
+        if: steps.day.outputs.skip == 'false'
         env:
           M: ${{ steps.day.outputs.month }}
           D: ${{ steps.day.outputs.date }}
@@ -109,7 +99,8 @@ jobs:
           D: ${{ steps.day.outputs.date }}
         run: |
           mkdir -p state/bake
-          echo "{\"date\": \"$D\", \"runId\": \"${{ github.run_id }}\", \"outcome\": \"${{ job.status }}\", \"complete\": ${{ job.status == 'success' && 'true' || 'false' }}}" > "state/bake/$D.json"
+          C=false; if [ "${{ job.status }}" = "success" ] && grep -q '"complete":true' bake-result.json 2>/dev/null; then C=true; fi
+          echo "{\"date\": \"$D\", \"runId\": \"${{ github.run_id }}\", \"outcome\": \"${{ job.status }}\", \"complete\": $C}" > "state/bake/$D.json"
           git config user.name "colorverse-bot"
           git config user.email "colorverse-bot@users.noreply.github.com"
           git add state/bake

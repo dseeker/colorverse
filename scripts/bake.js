@@ -32,9 +32,12 @@ import {
   imagePromptFor,
   parseCatalogBatch,
   textBatches,
+  textSystemPrompt,
+  textUserPrompt,
   canSpendText,
   findSubject,
-} from "./lib/bake-core.js";
+} from "../src/shared/bake-core.js";
+export { textSystemPrompt, textUserPrompt } from "../src/shared/bake-core.js";
 
 const TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
@@ -90,30 +93,6 @@ export function requireEnv(env) {
   return { accountId, token };
 }
 // --- requireEnv end ---
-
-// --- textSystemPrompt start ---
-export function textSystemPrompt() {
-  return (
-    "You write short catalog entries for a children's and adult coloring-page site. " +
-    'Reply with ONLY a JSON object: {"items": {"<subjectId>": {"title": "...", "description": "..."}}}. ' +
-    "Titles are 2 to 6 words. Descriptions are one friendly sentence of 5 to 25 words. " +
-    "Never mention art styles, colours or drawing techniques."
-  );
-}
-// --- textSystemPrompt end ---
-
-// --- textUserPrompt start ---
-export function textUserPrompt(groups) {
-  const lines = [];
-  for (const group of groups) {
-    lines.push(`Category: ${group.title}`);
-    for (const subject of group.subjects) {
-      lines.push(`- subjectId "${subject.id}": ${subject.prompt}`);
-    }
-  }
-  return lines.join("\n");
-}
-// --- textUserPrompt end ---
 
 // --- callText start ---
 export async function callText({ accountId, token, groups, fetchImpl = fetch }) {

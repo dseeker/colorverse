@@ -4,6 +4,8 @@ compatibility_date = "2024-01-01"
 
 [vars]
 ALLOWED_ORIGINS = "https://dseeker.github.io,http://localhost:4173,http://127.0.0.1:4173"
+# Image calls per day for the bake. Smoke test: 5. Set to 349 for the full bake.
+BAKE_MAX_IMAGES = "5"
 
 # API key set as a secret via:
 #   npx wrangler secret put POLLINATIONS_API_KEY
@@ -19,3 +21,6 @@ preview_id = "49b4f3897aac4d3fa0a979d72056262b"
 
 [ai]
 binding = "AI"
+
+[triggers]
+crons = ["*/5 * * * *"]
