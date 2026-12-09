@@ -24,6 +24,7 @@ import {
   ERROR_SVG,
   POLLINATIONS_MODEL_FALLBACKS,
   CF_AI_MODEL,
+  ONDEMAND_NEURONS_PER_DAY,
 } from "../../shared/constants.js";
 import { corsHeaders, fetchWithTimeout, stringToHash } from "../../shared/utils.js";
 
@@ -99,7 +100,9 @@ function floorDimension(value) {
  * Returns { ok, status, body, contentType, source } on success, null on failure.
  */
 async function tryCfAi(env, prompt) {
-  if (!env.AI) {
+  // Visitor-triggered CF AI is off while ONDEMAND_NEURONS_PER_DAY is 0: the
+  // free neuron pool is reserved for the daily bake.
+  if (!env.AI || ONDEMAND_NEURONS_PER_DAY <= 0) {
     return null;
   }
   const boundary = "----cvBoundary" + Math.random().toString(16).slice(2);

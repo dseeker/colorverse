@@ -319,9 +319,9 @@ describe("image-proxy /image route", () => {
 
   // --- CF AI tests ---
 
-  it("CF AI succeeds → image returned, X-Image-Source: cf-ai, no Pollinations fetch", async () => {
+  it("on-demand CF AI is off (ONDEMAND_NEURONS_PER_DAY=0) → no AI call, Pollinations serves, X-Image-Source: pollinations", async () => {
     const kv = makeKV();
-    const { mock } = stubFetch();
+    const { mock } = stubFetch(200, "image/png");
     const aiBind = makeAIBindSuccess();
 
     const res = await worker.fetch(
@@ -332,12 +332,12 @@ describe("image-proxy /image route", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("X-Cache-Source")).toBe("generated");
-    expect(res.headers.get("X-Image-Source")).toBe("cf-ai");
-    expect(aiBind.run).toHaveBeenCalledTimes(1);
-    expect(mock).not.toHaveBeenCalled();
+    expect(res.headers.get("X-Image-Source")).toBe("pollinations");
+    expect(aiBind.run).not.toHaveBeenCalled();
+    expect(mock).toHaveBeenCalledTimes(1);
   });
 
-  it("CF AI returns null → falls through to Pollinations Bearer, succeeds, X-Image-Source: pollinations", async () => {
+  it("CF AI binding failure never reached: Pollinations Bearer serves, X-Image-Source: pollinations", async () => {
     const kv = makeKV();
     const { mock } = stubFetch(200, "image/png");
     const aiBind = makeAIBindFail();
@@ -349,10 +349,9 @@ describe("image-proxy /image route", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(res.headers.get("X-Cache-Source")).toBe("generated");
     expect(res.headers.get("X-Image-Source")).toBe("pollinations");
     expect(res.headers.get("Content-Type")).toBe("image/png");
-    expect(aiBind.run).toHaveBeenCalledTimes(1);
+    expect(aiBind.run).not.toHaveBeenCalled();
     expect(mock).toHaveBeenCalledTimes(1);
   });
 

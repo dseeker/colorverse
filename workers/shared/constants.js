@@ -28,6 +28,10 @@ export const GEMINI_TEXT_MODEL = "gemini-3.6-flash";
 // Primary: CF Workers AI (in-network, no API key, ~104 neurons/image -> 96 free/day on 10k neurons)
 export const CF_AI_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
 
+// Neuron budget for visitor-triggered CF AI image calls per day. 0 = off: the
+// daily bake owns the whole free pool (prebake-plan-v4 section 1, risk R8).
+export const ONDEMAND_NEURONS_PER_DAY = 0;
+
 // Fallback: Pollinations (Bearer auth, ~1s response time vs 5s for ?key=)
 export const POLLINATIONS_MODEL_FALLBACKS = [
   "microsoft/mai-image-2.6-flash", // MAI-flash (12s, user-preferred quality)
