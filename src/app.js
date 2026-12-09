@@ -298,7 +298,7 @@ const COLORING_STYLES = {
     description: "Traditional simple coloring book style",
   },
   "bold-simple": {
-    name: "Bold & Simple",
+    name: "Bold & Easy",
     prompt:
       "bold thick outlines, heavy line weight, simple clean shapes, easy to color, thick borders, bold line art style, high contrast black lines, no thin lines",
     description: "Thick, clean outlines perfect for beginners",
@@ -312,7 +312,7 @@ const COLORING_STYLES = {
   geometric: {
     name: "Geometric",
     prompt:
-      "geometric precision, angular shapes, symmetrical forms, tessellated patterns, crystalline structures, strict geometric design, clean geometric outlines, no curves",
+      "geometric precision, angular shapes, symmetrical forms, faceted low-poly planes, crystalline structures, strict geometric design, clean geometric outlines, no curves",
     description: "Perfectly symmetrical geometric shapes and mathematical patterns",
   },
   doodle: {
@@ -340,6 +340,9 @@ const COLORING_STYLES = {
     description: "Imaginative scenes with mythical and magical elements",
   },
   children_friendly: {
+    // Alias of bold-simple (prebake-plan-v4 decision A): kept for old links,
+    // hidden from the selector and never baked.
+    alias: "bold-simple",
     name: "Children Friendly",
     prompt:
       "extra thick outlines, bold heavy lines, simple clean shapes, chunky cartoon style, thick borders, easy to color, large unbroken areas, bold cartoon line art",
@@ -6325,8 +6328,11 @@ function initStyleSelector() {
     // Clear existing options
     styleSelector.innerHTML = "";
 
-    // Dynamically populate options from COLORING_STYLES
+    // Dynamically populate options from COLORING_STYLES (aliases stay hidden)
     Object.entries(COLORING_STYLES).forEach(([key, style]) => {
+      if (style.alias) {
+        return;
+      }
       const option = document.createElement("option");
       option.value = key;
       option.textContent = style.name;
