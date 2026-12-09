@@ -226,3 +226,16 @@ describe("labels and titles", () => {
     expect(view.lockMessage("free-limit")).toBe("Free daily limit reached");
   });
 });
+
+describe("hasBakedPages", () => {
+  it("is false for an empty or malformed manifest, so the old gallery stays", () => {
+    expect(view.hasBakedPages({ slots: [] })).toBe(false);
+    expect(view.hasBakedPages({ slots: [{ status: "absent" }] })).toBe(false);
+    expect(view.hasBakedPages({})).toBe(false);
+    expect(view.hasBakedPages(null)).toBe(false);
+  });
+
+  it("is true once one slot is ok", () => {
+    expect(view.hasBakedPages({ slots: [{ status: "absent" }, { status: "ok" }] })).toBe(true);
+  });
+});

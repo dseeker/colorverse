@@ -6435,7 +6435,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // The daily set is the live view. The old gallery loads only when the
     // archive is unreachable (window.cvDailySetReady is set in index.html).
-    const dailySetUp = window.cvDailySetReady ? await window.cvDailySetReady : false;
+    const dailySetUp = window.cvDailySetReady
+      ? await Promise.race([
+          window.cvDailySetReady,
+          new Promise(resolve => setTimeout(() => resolve(false), 4000)),
+        ])
+      : false;
     if (dailySetUp && !location.hash) {
       document.getElementById("main-content")?.setAttribute("hidden", "");
       document.body.classList.remove("loading");

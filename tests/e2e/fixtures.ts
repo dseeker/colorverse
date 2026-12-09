@@ -46,7 +46,10 @@ async function installLocalFixtures(page: Page, baseURL: string, data: unknown) 
       }
       return;
     }
-    if (url.pathname === "/data" || url.pathname === "/catalog") {
+    // The daily-set archive is a CDN: report it unavailable so the old gallery runs.
+    if (url.hostname.startsWith("colorverse-archive-") && url.hostname.endsWith(".pages.dev")) {
+      await route.fulfill({ status: 404, body: "not found" });
+    } else if (url.pathname === "/data" || url.pathname === "/catalog") {
       await route.fulfill({ json: data });
     } else if (url.hostname === "cdn.tailwindcss.com") {
       await route.fulfill({ contentType: "application/javascript", body: "window.tailwind = {};" });

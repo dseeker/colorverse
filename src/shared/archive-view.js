@@ -79,6 +79,13 @@ export function catalogUrl(date) {
 // --- catalogUrl end ---
 
 // --- daysInIndex start ---
+// --- hasBakedPages start ---
+// A manifest counts only when at least one slot is ok; an empty set is not "the archive".
+export function hasBakedPages(manifest) {
+  return Array.isArray(manifest?.slots) && manifest.slots.some(row => row.status === "ok");
+}
+// --- hasBakedPages end ---
+
 export function daysInIndex(index) {
   const dates = new Set();
   for (const row of index?.files ?? []) {

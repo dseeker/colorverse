@@ -25,7 +25,7 @@ export function utcToday(now = new Date()) {
 
 // --- fetchJson start ---
 async function fetchJson(url) {
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
   if (!res.ok) {
     const err = new Error(`${url} HTTP ${res.status}`);
     err.status = res.status;
@@ -422,7 +422,11 @@ export async function initDailySet(doc = document, today = utcToday()) {
     return null;
   }
   try {
-    state.day = await loadTodaySet(today);
+    const day = await loadTodaySet(today);
+    if (!view.hasBakedPages(day.manifest)) {
+      throw new Error("manifest has no baked pages");
+    }
+    state.day = day;
   } catch (err) {
     console.warn(`[daily-set] archive unavailable, showing the existing gallery: ${err.message}`);
     els.root.hidden = true;
