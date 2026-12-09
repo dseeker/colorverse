@@ -1,0 +1,35 @@
+name: Measure klein cost
+
+# Manual only. Spends neurons on purpose: 10 valid calls by default (V4).
+on:
+  workflow_dispatch:
+    inputs:
+      n:
+        description: "Valid 512x512 calls"
+        default: "10"
+        required: true
+      invalid:
+        description: "Invalid calls to test whether failures are billed (V5)"
+        default: "0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Run measurement
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/measure-klein.js --n "${{ inputs.n }}" --invalid "${{ inputs.invalid }}" | tee measure.json
+      - run: cat measure.json >> "$GITHUB_STEP_SUMMARY"

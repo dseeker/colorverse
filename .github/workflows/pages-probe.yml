@@ -1,0 +1,36 @@
+name: Pages probe
+
+# Manual only. Checks whether Cloudflare Pages direct upload works from Actions
+# with the existing API token, and whether it asks for a payment method (V2, V3).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Create probe site
+        run: |
+          mkdir -p probe
+          echo "colorverse pages probe $(date -u +%FT%TZ)" > probe/probe.txt
+      - name: Create project (ignore "already exists")
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 pages project create colorverse-archive-probe --production-branch main || echo "project create exit $?"
+      - name: Deploy probe
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 pages deploy probe --project-name colorverse-archive-probe --branch main --commit-dirty=true
+      - name: Check the public URL
+        run: |
+          sleep 15
+          code=$(curl -s -o /dev/null -w "%{http_code}" https://colorverse-archive-probe.pages.dev/probe.txt)
+          echo "probe status=$code"
+          echo "probe status=$code" >> "$GITHUB_STEP_SUMMARY"
+          test "$code" = "200"
