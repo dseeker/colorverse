@@ -4,8 +4,8 @@ compatibility_date = "2024-01-01"
 
 [vars]
 ALLOWED_ORIGINS = "https://dseeker.github.io,http://localhost:4173,http://127.0.0.1:4173"
-# Image calls per day for the bake. Smoke test: 5. Set to 349 for the full bake.
-BAKE_MAX_IMAGES = "5"
+# Image calls per day for the bake (full allowance: 349).
+BAKE_MAX_IMAGES = "349"
 # Visitor misses never call Pollinations (no paid spend) until the daily set is the live path.
 ONDEMAND_POLLINATIONS = "false"
 
