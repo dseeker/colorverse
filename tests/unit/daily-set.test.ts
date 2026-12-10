@@ -31,16 +31,6 @@ const catalog = {
   groups: { animals_pets: { cat: { title: "Sleepy Cat", description: "A cat." } } },
 };
 
-const SECTION = `
-  <section id="daily-set" hidden>
-    <p id="daily-set-meta"></p>
-    <select id="daily-style"></select>
-    <button id="daily-dice" type="button">Roll</button>
-    <div id="daily-dice-result"></div>
-    <p id="daily-set-note"></p>
-    <div id="daily-grid"></div>
-  </section>`;
-
 // --- jsonResponse start ---
 function jsonResponse(body: unknown, status = 200) {
   return {
@@ -77,10 +67,10 @@ async function flush() {
 }
 // --- flush end ---
 
-describe("initDailySet (browser glue, mocked archive)", () => {
+const prior = { ...manifest, date: "2027-01-06" };
+
+describe("archive loaders and item mapping (mocked archive)", () => {
   beforeEach(() => {
-    document.body.innerHTML = SECTION;
-    localStorage.clear();
     vi.resetModules();
   });
 
@@ -88,136 +78,138 @@ describe("initDailySet (browser glue, mocked archive)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows the day's Mixed set from the archive and resolves each card", async () => {
+  it("loadArchiveDay returns today's baked day", async () => {
     stubArchive({
       [`${BASE}/${DAY}/manifest.json`]: manifest,
       [`${BASE}/${DAY}/catalog.json`]: catalog,
     });
-    const { initDailySet } = await import("../../src/services/dailySet.js");
-
-    await initDailySet(document, DAY);
-    await flush();
-
-    const section = document.getElementById("daily-set") as HTMLElement;
-    expect(section.hidden).toBe(false);
-    expect(
-      document.getElementById("daily-style")?.querySelector('option[value="mixed"]')
-    ).not.toBeNull();
-    expect((document.getElementById("daily-style") as HTMLSelectElement).value).toBe("mixed");
-
-    const cards = document.querySelectorAll("#daily-grid article");
-    expect(cards).toHaveLength(3);
-    const firstImg = cards[0].querySelector("img") as HTMLImageElement;
-    expect(firstImg.getAttribute("src")).toBe(`${BASE}/${DAY}/animals_pets/cat__classic.webp`);
-    expect(cards[0].querySelector("h3")?.textContent).toBe("Sleepy Cat");
-    expect(document.getElementById("daily-set-meta")?.textContent).toContain("3 pages");
-  });
-
-  it("the dice shows a baked slot only", async () => {
-    stubArchive({
-      [`${BASE}/${DAY}/manifest.json`]: manifest,
-    });
-    vi.spyOn(Math, "random").mockReturnValue(0.99);
-    const { initDailySet } = await import("../../src/services/dailySet.js");
-    await initDailySet(document, DAY);
-    await flush();
-
-    (document.getElementById("daily-dice") as HTMLButtonElement).click();
-    const result = document.querySelector("#daily-dice-result article");
-    expect(result).not.toBeNull();
-    expect(result?.getAttribute("data-style")).toBe("classic");
-    expect(result?.querySelector("img")?.getAttribute("src")).toContain(
-      "dinosaurs/trex__classic.webp"
-    );
-    vi.restoreAllMocks();
-  });
-
-  it("a paid-only style shows locked cards and requests no image", async () => {
-    const fetchMock = stubArchive({
-      [`${BASE}/${DAY}/manifest.json`]: manifest,
-      [`${BASE}/${DAY}/catalog.json`]: catalog,
-    });
-    const { initDailySet } = await import("../../src/services/dailySet.js");
-    await initDailySet(document, DAY);
-    await flush();
-
-    const select = document.getElementById("daily-style") as HTMLSelectElement;
-    select.value = "painted_preview";
-    select.dispatchEvent(new Event("change"));
-    await flush();
-
-    const cards = document.querySelectorAll("#daily-grid article");
-    expect(cards.length).toBeGreaterThan(0);
-    for (const card of cards) {
-      expect(card.getAttribute("data-locked")).toBe("paid-only");
-      expect(card.querySelector("img")).toBeNull();
-    }
-    const imageCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith(".webp"));
-    expect(imageCalls).toHaveLength(0);
-  });
-
-  it("walks the ladder for a missing style: similar page, then sample page", async () => {
-    // trex has no ok slot at all here, so it reaches L5. dog has only absent
-    // rows, so it reaches L4 through cat. No index.json, so the L3 history is empty.
-    const sparse = {
-      ...manifest,
-      slots: [
-        row("animals_pets", "cat", "classic"),
-        row("animals_pets", "cat", "kawaii"),
-        row("animals_pets", "dog", "classic", "absent"),
-        row("dinosaurs", "trex", "classic", "absent"),
-      ],
-    };
-    stubArchive({
-      [`${BASE}/${DAY}/manifest.json`]: sparse,
-      [`${BASE}/${DAY}/catalog.json`]: catalog,
-    });
-    const { initDailySet } = await import("../../src/services/dailySet.js");
-    await initDailySet(document, DAY);
-    await flush();
-
-    const select = document.getElementById("daily-style") as HTMLSelectElement;
-    select.value = "kawaii";
-    select.dispatchEvent(new Event("change"));
-    await flush();
-
-    const cards = [...document.querySelectorAll("#daily-grid article")];
-    expect(cards).toHaveLength(3);
-    expect(cards[0].querySelector("img")?.getAttribute("src")).toBe(
-      `${BASE}/${DAY}/animals_pets/cat__kawaii.webp`
-    );
-    expect(cards[1].textContent).toContain("Similar page");
-    expect(cards[2].textContent).toContain("Sample page");
+    const { loadArchiveDay } = await import("../../src/services/dailySet.js");
+    const day = await loadArchiveDay(DAY);
+    expect(day?.date).toBe(DAY);
+    expect(day?.base).toBe(BASE);
   });
 
   it("falls back to the newest baked day in the index when today is not baked", async () => {
-    const earlier = { ...manifest, date: "2027-01-06" };
     stubArchive({
-      [`${BASE}/2027-01-06/manifest.json`]: earlier,
-      [`${BASE}/index.json`]: {
-        files: [{ path: "2027-01-06/manifest.json", bytes: 1 }],
-      },
+      [`${BASE}/2027-01-06/manifest.json`]: prior,
+      [`${BASE}/index.json`]: { files: [{ path: "2027-01-06/manifest.json", bytes: 1 }] },
     });
-    const { initDailySet } = await import("../../src/services/dailySet.js");
-    await initDailySet(document, "2027-01-08");
-    await flush();
-
-    expect((document.getElementById("daily-set") as HTMLElement).hidden).toBe(false);
-    expect(document.getElementById("daily-set-meta")?.textContent).toContain("2027-01-06");
+    const { loadArchiveDay } = await import("../../src/services/dailySet.js");
+    const day = await loadArchiveDay("2027-01-08");
+    expect(day?.date).toBe("2027-01-06");
   });
 
-  it("stays hidden when the archive is unreachable", async () => {
-    stubArchive({
-      [`${BASE}/${DAY}/manifest.json`]: new TypeError("network down"),
-    });
+  it("returns null when the archive is unreachable or has no baked page", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { initDailySet } = await import("../../src/services/dailySet.js");
-
-    const result = await initDailySet(document, DAY);
-
-    expect(result).toBeNull();
-    expect((document.getElementById("daily-set") as HTMLElement).hidden).toBe(true);
-    expect(warn).toHaveBeenCalled();
+    stubArchive({ [`${BASE}/${DAY}/manifest.json`]: new TypeError("network down") });
+    const { loadArchiveDay } = await import("../../src/services/dailySet.js");
+    expect(await loadArchiveDay(DAY)).toBeNull();
+    stubArchive({
+      [`${BASE}/${DAY}/manifest.json`]: {
+        ...manifest,
+        slots: [row("dinosaurs", "trex", "classic", "absent")],
+      },
+    });
+    expect(await loadArchiveDay(DAY)).toBeNull();
     warn.mockRestore();
+  });
+
+  it("loadHistory reads earlier baked days", async () => {
+    stubArchive({
+      [`${BASE}/${DAY}/manifest.json`]: manifest,
+      [`${BASE}/2027-01-06/manifest.json`]: prior,
+      [`${BASE}/index.json`]: {
+        files: [
+          { path: `${DAY}/manifest.json`, bytes: 1 },
+          { path: "2027-01-06/manifest.json", bytes: 1 },
+        ],
+      },
+    });
+    const { loadHistory } = await import("../../src/services/dailySet.js");
+    const history = await loadHistory(DAY);
+    expect(history.map((d: { date: string }) => d.date)).toEqual(["2027-01-06"]);
+  });
+
+  it("maps an item to a subject of its category group, deterministically", async () => {
+    const { slotForItem } = await import("../../src/services/dailySet.js");
+    const a = slotForItem(manifest, "animals", "animals_item_1");
+    const b = slotForItem(manifest, "animals", "animals_item_1");
+    expect(a).toEqual(b);
+    expect(a?.groupKey).toBe("animals_pets");
+    expect(slotForItem(manifest, "dinosaurs", "x")).toEqual({
+      groupKey: "dinosaurs",
+      subjectId: "trex",
+    });
+    expect(slotForItem(manifest, "animals", "cat")).toEqual({
+      groupKey: "animals_pets",
+      subjectId: "cat",
+    });
+    expect(slotForItem({ slots: [] }, "animals", "x")).toBeNull();
+  });
+
+  it("Mixed picks one stable style per item and day from the baked styles", async () => {
+    const { bakedStyles, pickMixedStyle } = await import("../../src/services/dailySet.js");
+    const styles = bakedStyles(manifest, { groupKey: "animals_pets", subjectId: "cat" });
+    expect(styles).toEqual(["classic", "kawaii"].map(s => (s === "classic" ? "" : s)).sort());
+    expect(pickMixedStyle(styles, DAY, "item-a")).toBe(pickMixedStyle(styles, DAY, "item-a"));
+    const picks = new Set(
+      Array.from({ length: 40 }, (_, i) => pickMixedStyle(styles, DAY, `item-${i}`))
+    );
+    expect(picks.size).toBe(2);
+    expect(pickMixedStyle([], DAY, "x")).toBe("");
+  });
+
+  it("resolveItemImage uses the archive URL; a chosen style applies to every item", async () => {
+    const { resolveItemImage } = await import("../../src/services/dailySet.js");
+    const day = { date: DAY, base: BASE, manifest };
+    const kawaii = resolveItemImage({
+      days: [day],
+      categoryKey: "animals",
+      itemKey: "cat",
+      selection: "kawaii",
+    });
+    expect(kawaii.url).toBe(`${BASE}/${DAY}/animals_pets/cat__kawaii.webp`);
+    expect(kawaii.level).toBe(1);
+    const mixed = resolveItemImage({
+      days: [day],
+      categoryKey: "animals",
+      itemKey: "cat",
+      selection: "mixed",
+    });
+    expect(mixed.url).toContain(`${BASE}/${DAY}/animals_pets/cat__`);
+    expect(mixed.level).toBe(1);
+  });
+
+  it("walks the ladder: other style (L2), and a paid-only style is locked with no URL", async () => {
+    const { resolveItemImage } = await import("../../src/services/dailySet.js");
+    const day = { date: DAY, base: BASE, manifest };
+    const l2 = resolveItemImage({
+      days: [day],
+      categoryKey: "dinosaurs",
+      itemKey: "trex",
+      selection: "kawaii",
+    });
+    expect(l2.level).toBe(2);
+    expect(l2.url).toBe(`${BASE}/${DAY}/dinosaurs/trex__classic.webp`);
+    const locked = resolveItemImage({
+      days: [day],
+      categoryKey: "animals",
+      itemKey: "cat",
+      selection: "painted_preview",
+    });
+    expect(locked).toMatchObject({ locked: true, url: null });
+  });
+
+  it("returns no URL when the archive has nothing for the item", async () => {
+    const { resolveItemImage } = await import("../../src/services/dailySet.js");
+    const empty = { date: DAY, base: BASE, manifest: { slots: [] } };
+    const result = resolveItemImage({
+      days: [empty],
+      categoryKey: "animals",
+      itemKey: "cat",
+      selection: "mixed",
+    });
+    expect(result.url).toBeNull();
+    expect(result.style).toBe("");
   });
 });

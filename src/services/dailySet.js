@@ -1,21 +1,49 @@
 /**
- * Daily set view: one day's baked set, read from the monthly Cloudflare Pages
- * archive (prebake-plan-v4 frontend, steps 9-11). Browser glue only. The rules
- * are pure and tested in src/shared/archive-view.js; the fallback ladder is in
- * src/shared/fallback.js.
+ * Archive image source for the gallery (prebake-plan-v4 frontend). Loads the
+ * newest baked day from the monthly Cloudflare Pages archive and maps a site
+ * item to a baked slot. There is no UI here: src/app.js keeps the category and
+ * item layout and only asks this module for an image URL and a per-item style.
+ * The rules are pure and tested in src/shared/archive-view.js; the fallback
+ * ladder is in src/shared/fallback.js.
  *
- * Nothing here calls a paid API. If the archive does not answer, the section
- * stays hidden and the existing gallery (the Worker path) is what remains.
+ * Nothing here calls a paid API. If the archive does not answer, app.js keeps
+ * the existing Worker /image path.
  */
-import { resolveSlot, slotUrl } from "../shared/fallback.js";
+import { resolveSlot } from "../shared/fallback.js";
 import * as view from "../shared/archive-view.js";
 
-const STORAGE_KEY = "colorverse-daily-style";
 // In-memory caches for the page session: one manifest per day, one index per month.
 const dayCache = new Map();
 const indexCache = new Map();
-const state = { day: null, selection: view.MIXED, cards: [], dice: null };
-const els = {};
+
+// Site category key -> bake group key. Categories with no entry (memes,
+// spicy_bold) pick a subject from every baked group.
+export const CATEGORY_GROUPS = {
+  animals: "animals_pets",
+  birds: "animals_pets",
+  ocean: "animals_pets",
+  fantasy: "fantasy_unicorns",
+  mythical: "fantasy_unicorns",
+  dinosaurs: "dinosaurs",
+  mandalas: "mandalas_patterns",
+  abstract: "mandalas_patterns",
+  adult_zen: "mandalas_patterns",
+  tribal_ethnic: "mandalas_patterns",
+  nature: "nature_flowers",
+  flowers: "nature_flowers",
+  vehicles: "vehicles_machines",
+  steampunk: "vehicles_machines",
+  space: "space_tech",
+  gaming_tech: "space_tech",
+  food: "food_treats",
+  architecture: "places_architecture",
+  vintage_retro: "places_architecture",
+  sports: "sports_music",
+  music_dance: "sports_music",
+  children_characters: "kids_preschool",
+  holidays: "holidays_seasons",
+  seasonal: "seasonal",
+};
 
 // --- utcToday start ---
 export function utcToday(now = new Date()) {
@@ -100,344 +128,103 @@ export async function loadHistory(date) {
 }
 // --- loadHistory end ---
 
-// --- resolveCard start ---
-// L1 and L2 use today's manifest only. Anything else walks back through history.
-export async function resolveCard(day, card) {
-  const args = {
-    groupKey: card.groupKey,
-    subjectId: card.subjectId,
-    style: card.style,
-    siblings: view.siblingIds(card.groupKey),
-  };
-  const local = resolveSlot({ ...args, days: [day] });
-  if (local.level === 1 || local.level === 2) {
-    return local;
+// --- hashText start ---
+// djb2, the same family app.js uses for its seeds. Stable across sessions.
+export function hashText(text) {
+  let hash = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
   }
-  const history = await loadHistory(day.date);
-  return resolveSlot({ ...args, days: [day, ...history] });
+  return Math.abs(hash);
 }
-// --- resolveCard end ---
+// --- hashText end ---
 
-// --- el start ---
-function el(tag, props = {}, children = []) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value === undefined || value === null || value === false) {
-      continue;
-    }
-    if (key === "text") {
-      node.textContent = value;
-    } else if (key.startsWith("on") && typeof value === "function") {
-      node.addEventListener(key.slice(2), value);
-    } else {
-      node.setAttribute(key, value === true ? "" : String(value));
-    }
-  }
-  for (const child of children) {
-    if (child) {
-      node.append(child);
-    }
-  }
-  return node;
-}
-// --- el end ---
-
-// --- cardTitle start ---
-function cardTitle(card) {
-  return view.subjectTitle(state.day?.catalog, card.groupKey, card.subjectId);
-}
-// --- cardTitle end ---
-
-// --- lockedFace start ---
-function lockedFace(reason) {
-  return el(
-    "div",
-    {
-      class:
-        "flex h-full w-full flex-col items-center justify-center bg-gray-100 p-2 text-center text-xs text-gray-600",
-    },
-    [
-      el("i", { class: "fas fa-lock mb-1 text-lg", "aria-hidden": "true" }),
-      el("span", { text: view.lockMessage(reason) }),
-    ]
-  );
-}
-// --- lockedFace end ---
-
-// --- textFace start ---
-function textFace(text) {
-  return el("div", {
-    class:
-      "flex h-full w-full items-center justify-center bg-gray-50 p-2 text-center text-xs text-gray-500",
-    text,
-  });
-}
-// --- textFace end ---
-
-// --- imageFace start ---
-// Loading, sample (L5 with no placeholder), or the baked image.
-function imageFace(card, title) {
-  const resolved = card.resolved;
-  if (!resolved) {
-    return textFace("Loading...");
-  }
-  if (!resolved.url) {
-    return textFace("Sample page");
-  }
-  const alt = `${title}, ${view.styleLabel(card.style)}`;
-  return el("img", {
-    src: resolved.url,
-    alt,
-    loading: "lazy",
-    decoding: "async",
-    width: 512,
-    height: 512,
-    class: "h-full w-full object-contain",
-    onerror: event => event.target.replaceWith(textFace("Image unavailable")),
-  });
-}
-// --- imageFace end ---
-
-// --- styleSelect start ---
-function styleSelect(card, title) {
-  const select = el("select", {
-    class:
-      "mt-2 w-full min-w-0 rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-800",
-    "aria-label": `Style for ${title}`,
-    onchange: event => setCardStyle(card, event.target.value),
-  });
-  for (const option of view.styleOptions()) {
-    if (option.value === view.MIXED) {
-      continue;
-    }
-    select.append(
-      el("option", {
-        value: option.value,
-        text: option.paid ? `${option.label} (paid)` : option.label,
-      })
-    );
-  }
-  select.value = card.style;
-  return select;
-}
-// --- styleSelect end ---
-
-// --- cardNode start ---
-function cardNode(card, position) {
-  const access = view.cardAccess({ style: card.style, position });
-  const title = cardTitle(card);
-  const caption = `${view.groupTitle(card.groupKey)} · ${view.styleLabel(card.style)}`;
-  const face = access.locked ? lockedFace(access.reason) : imageFace(card, title);
-  return el(
-    "article",
-    {
-      class: "flex min-w-0 flex-col rounded-xl bg-white p-2 shadow-sm ring-1 ring-gray-200",
-      "data-style": card.style || "classic",
-      "data-locked": access.locked ? access.reason : null,
-    },
-    [
-      el("div", { class: "relative aspect-square w-full overflow-hidden rounded-lg" }, [face]),
-      el("h3", { class: "mt-2 truncate text-sm font-semibold text-gray-800", text: title }),
-      el("p", { class: "truncate text-xs text-gray-500", text: caption }),
-      card.resolved?.tag
-        ? el("p", { class: "truncate text-xs text-purple-700", text: card.resolved.tag })
-        : null,
-      styleSelect(card, title),
-    ]
-  );
-}
-// --- cardNode end ---
-
-// --- refreshCard start ---
-// Swaps one card in place and keeps keyboard focus on its style select.
-function refreshCard(card) {
-  const hadFocus = card.node?.querySelector("select") === document.activeElement;
-  const next = cardNode(card, card.position);
-  if (card.node?.isConnected) {
-    card.node.replaceWith(next);
-  }
-  card.node = next;
-  if (hadFocus) {
-    next.querySelector("select")?.focus();
-  }
-}
-// --- refreshCard end ---
-
-// --- requestResolve start ---
-// Locked cards never request an image. A stale result (the style changed meanwhile) is dropped.
-async function requestResolve(card) {
-  if (view.cardAccess({ style: card.style, position: card.position }).locked) {
-    return;
-  }
-  const token = (card.token ?? 0) + 1;
-  card.token = token;
-  let result;
-  try {
-    result = await resolveCard(state.day, card);
-  } catch (err) {
-    console.warn(`[daily-set] could not resolve ${card.subjectId}: ${err.message}`);
-    result = { level: 5, url: null, tag: null, day: null };
-  }
-  if (card.token !== token) {
-    return;
-  }
-  card.resolved = result;
-  refreshCard(card);
-}
-// --- requestResolve end ---
-
-// --- setCardStyle start ---
-function setCardStyle(card, style) {
-  card.style = style;
-  card.resolved = null;
-  refreshCard(card);
-  requestResolve(card);
-}
-// --- setCardStyle end ---
-
-// --- captionFor start ---
-function captionFor(plan, total) {
-  if (total === 0) {
-    return "No pages in this set for this style yet.";
-  }
-  if (plan.paidOnly) {
-    return "This style is paid-only. Pick a free style from the menu to see pages.";
-  }
-  if (total > view.FREE_CARD_LIMIT) {
-    return `Free preview: the first ${view.FREE_CARD_LIMIT} of ${total} pages. The rest are locked.`;
-  }
-  return `${total} pages in this set.`;
-}
-// --- captionFor end ---
-
-// --- renderGrid start ---
-function renderGrid() {
-  const paidOnly = view.isPaidOnlyStyle(state.selection);
-  const total = state.cards.length;
-  const plan = { ...view.teaserPlan({ total, paidOnly }), paidOnly };
-  const visible = state.cards.slice(0, plan.shown);
-  visible.forEach((card, position) => {
-    card.position = position;
-    card.resolved = null;
-    card.node = cardNode(card, position);
-  });
-  els.grid.replaceChildren(...visible.map(card => card.node));
-  els.note.textContent = captionFor(plan, total);
-  for (const card of visible) {
-    requestResolve(card);
-  }
-}
-// --- renderGrid end ---
-
-// --- rollDice start ---
-// Random pick from the day's ok slots. Only baked slots can come up.
-function rollDice() {
-  const row = view.pickDiceSlot(state.day.manifest);
-  if (!row) {
-    els.diceResult.replaceChildren(
-      el("p", { class: "text-sm text-gray-600", text: "No pages baked yet today." })
-    );
-    return;
-  }
-  const card = {
-    ...view.cardFromRow(row),
-    position: 0,
-    resolved: { level: 1, url: slotUrl(state.day, row), tag: null, day: state.day.date },
-  };
-  state.dice = card;
-  card.node = cardNode(card, 0);
-  els.diceResult.replaceChildren(card.node);
-  card.node.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-}
-// --- rollDice end ---
-
-// --- setSelection start ---
-function setSelection(value) {
-  state.selection = view.resolveSelection(value);
-  storeSelection(state.selection);
-  els.style.value = state.selection;
-  state.cards = view.cardsFor(state.day.manifest, state.selection);
-  renderGrid();
-}
-// --- setSelection end ---
-
-// --- readStoredSelection start ---
-function readStoredSelection() {
-  try {
-    return localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-// --- readStoredSelection end ---
-
-// --- storeSelection start ---
-function storeSelection(value) {
-  try {
-    localStorage.setItem(STORAGE_KEY, value);
-  } catch {
-    // Private windows can block storage; the choice then lasts for this page only.
-  }
-}
-// --- storeSelection end ---
-
-// --- renderDayMeta start ---
-function renderDayMeta() {
-  const slots = state.day.manifest?.slots ?? [];
-  const ok = slots.filter(row => row.status === "ok").length;
-  els.meta.textContent = `Baked ${state.day.date} from the archive · ${ok} pages in the set`;
-}
-// --- renderDayMeta end ---
-
-// --- populateStyleSelect start ---
-function populateStyleSelect() {
-  els.style.replaceChildren(
-    ...view.styleOptions().map(option =>
-      el("option", {
-        value: option.value,
-        text: option.paid ? `${option.label} (paid)` : option.label,
-      })
-    )
-  );
-}
-// --- populateStyleSelect end ---
-
-// --- bindElements start ---
-function bindElements(doc) {
-  els.root = doc.getElementById("daily-set");
-  els.style = doc.getElementById("daily-style");
-  els.dice = doc.getElementById("daily-dice");
-  els.diceResult = doc.getElementById("daily-dice-result");
-  els.grid = doc.getElementById("daily-grid");
-  els.note = doc.getElementById("daily-set-note");
-  els.meta = doc.getElementById("daily-set-meta");
-}
-// --- bindElements end ---
-
-// --- initDailySet start ---
-// Shows the section only when the archive answers. On failure the section stays hidden.
-export async function initDailySet(doc = document, today = utcToday()) {
-  bindElements(doc);
-  if (!els.root) {
-    return null;
-  }
+// --- loadArchiveDay start ---
+// The newest baked day, or null when the archive is unreachable or has no baked page.
+export async function loadArchiveDay(today = utcToday()) {
   try {
     const day = await loadTodaySet(today);
-    if (!view.hasBakedPages(day.manifest)) {
-      throw new Error("manifest has no baked pages");
-    }
-    state.day = day;
+    return view.hasBakedPages(day.manifest) ? day : null;
   } catch (err) {
-    console.warn(`[daily-set] archive unavailable, showing the existing gallery: ${err.message}`);
-    els.root.hidden = true;
+    console.warn(`[archive] unavailable, using the Worker image path: ${err.message}`);
     return null;
   }
-  els.root.hidden = false;
-  populateStyleSelect();
-  renderDayMeta();
-  els.style.addEventListener("change", event => setSelection(event.target.value));
-  els.dice.addEventListener("click", rollDice);
-  setSelection(readStoredSelection() ?? view.MIXED);
-  return state.day;
 }
-// --- initDailySet end ---
+// --- loadArchiveDay end ---
+
+// --- slotForItem start ---
+// Maps a site item to a baked subject. An item whose key is a subject id uses it;
+// otherwise the subject is picked from the category's group by hashing the item key.
+export function slotForItem(manifest, categoryKey, itemKey) {
+  const ok = (manifest?.slots ?? []).filter(row => row.status === "ok");
+  const groupKey = CATEGORY_GROUPS[categoryKey];
+  const pool = groupKey ? ok.filter(row => row.group === groupKey) : ok;
+  const ids = [
+    ...new Set((pool.length > 0 ? pool : ok).map(row => `${row.group}/${row.subjectId}`)),
+  ];
+  if (ids.length === 0) {
+    return null;
+  }
+  ids.sort();
+  const exact = ids.find(id => id.endsWith(`/${itemKey}`));
+  const picked = exact ?? ids[hashText(`${categoryKey}/${itemKey}`) % ids.length];
+  const [group, subjectId] = [
+    picked.slice(0, picked.indexOf("/")),
+    picked.slice(picked.indexOf("/") + 1),
+  ];
+  return { groupKey: group, subjectId };
+}
+// --- slotForItem end ---
+
+// --- bakedStyles start ---
+// Free styles baked for this subject today ("" is classic). When the subject has
+// none, every free style baked that day. Sorted so the pick is deterministic.
+export function bakedStyles(manifest, slot) {
+  const ok = (manifest?.slots ?? []).filter(row => row.status === "ok");
+  const own = ok.filter(
+    row => slot && row.group === slot.groupKey && row.subjectId === slot.subjectId
+  );
+  const rows = own.length > 0 ? own : ok;
+  const styles = new Set(rows.map(view.styleKeyFromRow).filter(key => !view.isPaidOnlyStyle(key)));
+  return [...styles].sort();
+}
+// --- bakedStyles end ---
+
+// --- pickMixedStyle start ---
+// Mixed: one style per item, from hash(day + item key). Same item and day, same style.
+export function pickMixedStyle(styles, date, itemKey) {
+  if (!styles || styles.length === 0) {
+    return "";
+  }
+  return styles[hashText(`${date}|${itemKey}`) % styles.length];
+}
+// --- pickMixedStyle end ---
+
+// --- resolveItemImage start ---
+// Style and archive URL for one item. `selection` is view.MIXED or a style key.
+// url is null when the archive has nothing for it (L5 with no placeholder): the
+// caller then keeps the Worker path with the returned style. A paid-only style
+// is locked: no URL, nothing requested.
+export function resolveItemImage({ days, categoryKey, itemKey, selection }) {
+  const today = days[0];
+  const slot = today ? slotForItem(today.manifest, categoryKey, itemKey) : null;
+  const style =
+    selection === view.MIXED
+      ? pickMixedStyle(bakedStyles(today?.manifest, slot), today?.date ?? utcToday(), itemKey)
+      : selection;
+  if (view.isPaidOnlyStyle(style)) {
+    return { style, locked: true, url: null, level: null, tag: null };
+  }
+  if (!slot) {
+    return { style, locked: false, url: null, level: null, tag: null };
+  }
+  const result = resolveSlot({
+    days,
+    groupKey: slot.groupKey,
+    subjectId: slot.subjectId,
+    style,
+    siblings: view.siblingIds(slot.groupKey),
+  });
+  return { style, locked: false, url: result.url, level: result.level, tag: result.tag };
+}
+// --- resolveItemImage end ---

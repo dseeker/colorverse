@@ -300,7 +300,7 @@ const COLORING_STYLES = {
   "bold-simple": {
     name: "Bold & Easy",
     prompt:
-      "bold thick outlines, heavy line weight, simple clean shapes, easy to color, bold line art style, high contrast black lines, no thin lines",
+      "bold thick outlines, heavy line weight, simple clean shapes, easy to color, thick borders, bold line art style, high contrast black lines, no thin lines",
     description: "Thick, clean outlines perfect for beginners",
   },
   intricate: {
@@ -318,7 +318,7 @@ const COLORING_STYLES = {
   doodle: {
     name: "Doodle & Sketch",
     prompt:
-      "hand-drawn sketchy line art, loose clean ink strokes, spontaneous scribbled lines, loose informal drawing style, imperfect hand-drawn lines, loose outlines, black and white sketch",
+      "hand-drawn sketchy line art, loose pencil strokes, spontaneous scribbled lines, loose informal drawing style, imperfect hand-drawn lines, rough sketchy outlines, black and white sketch",
     description: "Spontaneous, hand-drawn artistic expression with pencil sketch lines",
   },
   whimsical: {
@@ -330,7 +330,7 @@ const COLORING_STYLES = {
   vintage: {
     name: "Vintage & Retro",
     prompt:
-      "vintage art nouveau style, retro classic illustration, ornate decorative flourishes, antique design aesthetic, old-fashioned ornate details, vintage line art style",
+      "vintage art nouveau style, retro classic illustration, ornate decorative borders, antique design aesthetic, old-fashioned ornate details, vintage line art style",
     description: "Nostalgic designs inspired by past eras",
   },
   fantasy: {
@@ -345,7 +345,7 @@ const COLORING_STYLES = {
     alias: "bold-simple",
     name: "Children Friendly",
     prompt:
-      "extra thick outlines, bold heavy lines, simple clean shapes, chunky cartoon style, easy to color, large unbroken areas, bold cartoon line art",
+      "extra thick outlines, bold heavy lines, simple clean shapes, chunky cartoon style, thick borders, easy to color, large unbroken areas, bold cartoon line art",
     description: "Extra simple drawings with thick lines, perfect for young children",
   },
   futuristic: {
@@ -400,6 +400,9 @@ const COLORING_STYLES = {
 };
 
 // Global state for current coloring style
+// Selector value for Mixed: every item gets its own style (see styleForItem).
+const MIXED_STYLE = "mixed";
+
 // --- resolveStyleKey start ---
 // Aliases (children_friendly) map to their target, and paid-only styles fall
 // back to the default Mixed choice, so saved values and shared links still work.
@@ -411,11 +414,11 @@ function resolveStyleKey(key) {
   if (style.alias) {
     return style.alias;
   }
-  return style.paid ? "" : key;
+  return style.paid ? MIXED_STYLE : key;
 }
 // --- resolveStyleKey end ---
 
-let currentColoringStyle = "";
+let currentColoringStyle = MIXED_STYLE;
 
 // Theme and seasonal content configuration
 const THEMES = {
@@ -521,6 +524,7 @@ const CATEGORY_ICONS = {
 };
 
 // --- Style Management Functions ---
+// --- changeColoringStyle start ---
 function changeColoringStyle(rawStyle) {
   const newStyle = resolveStyleKey(rawStyle);
   if (DEBUG_MODE) {
@@ -552,7 +556,8 @@ function changeColoringStyle(rawStyle) {
   imageUrlCache.clear();
 
   // Show toast notification about style change
-  const styleName = COLORING_STYLES[newStyle]?.name || "Classic Style";
+  const styleName =
+    newStyle === MIXED_STYLE ? "Mixed" : COLORING_STYLES[newStyle]?.name || "Classic Style";
   showToast(`Switched to ${styleName}`, "success", 2000);
 
   // Reflect the style in the URL hash so share links reproduce the same
@@ -566,6 +571,7 @@ function changeColoringStyle(rawStyle) {
   // need to be re-fetched from the worker on a style change.
   reloadAllImages();
 }
+// --- changeColoringStyle end ---
 
 // --- Item URL format: #item/<styleKey>/<categoryKey>/<itemKey>?<params> ---
 // The style is a path segment (always present, even "classic") so share
@@ -575,6 +581,7 @@ function changeColoringStyle(rawStyle) {
 // Parse the style/category/item from the current hash.
 // Returns { styleKey, categoryKey, itemKey } or null.
 // Handles both new (3-segment) and legacy (2-segment + ?style=) formats.
+// --- parseItemHash start ---
 function parseItemHash(hash) {
   if (!hash || !hash.startsWith("#item/")) {
     return null;
@@ -587,6 +594,7 @@ function parseItemHash(hash) {
   if (segments.length === 3) {
     // New format: #item/<style>/<cat>/<item>
     [styleKey, categoryKey, itemKey] = segments;
+    styleKey = resolveStyleKey(styleKey);
   } else if (segments.length === 2) {
     // Legacy format: #item/<cat>/<item>?style=<style>
     categoryKey = segments[0];
@@ -602,6 +610,7 @@ function parseItemHash(hash) {
   }
   return { styleKey: styleKey || "classic", categoryKey, itemKey };
 }
+// --- parseItemHash end ---
 
 // Build a canonical #item/ URL in the new 3-segment format.
 // Preserves existing snapshot params (t/d/cat) if params not provided.
@@ -1436,7 +1445,119 @@ let currentSeason = getCurrentSeason();
 let featuredCategories = []; // Will store our featured categories
 const imageUrlCache = new LRUCache(MAX_CACHE_SIZE); // LRU Cache for image URLs (max 100 entries)
 
+// --- Archive image source ---
+// Shown for a paid-only style: a lock, no request, nothing charged.
+const LOCKED_IMAGE_URL =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="100%" height="100%" fill="#f3f4f6"/><text x="50%" y="50%" font-size="16" text-anchor="middle" fill="#6b7280" font-family="sans-serif">Paid style</text></svg>'
+  );
+
+// The monthly archive supplies baked images. app.js is a classic script, so the
+// module is loaded with a dynamic import. archiveMod/archiveDays stay null when
+// the archive is unreachable and getImageUrl then keeps the Worker /image path.
+let archiveMod = null;
+let archiveDays = null;
+
+// --- loadArchiveSource start ---
+async function loadArchiveSource() {
+  try {
+    archiveMod = await import("./services/dailySet.js?v=2");
+  } catch (err) {
+    console.warn("[archive] module not loaded, using the Worker image path:", err);
+    return;
+  }
+  const day = await Promise.race([
+    archiveMod.loadArchiveDay(),
+    new Promise(resolve => setTimeout(() => resolve(null), 2500)),
+  ]);
+  if (!day) {
+    return;
+  }
+  archiveDays = [day];
+  imageUrlCache.clear();
+  // Earlier days feed the L3 rung; they arrive in the background.
+  archiveMod.loadHistory(day.date).then(history => {
+    archiveDays = [day, ...history];
+  });
+}
+// --- loadArchiveSource end ---
+
+// --- findItemIdentity start ---
+// Which site item an image belongs to. Image calls pass the item description, and
+// most also pass the item key (a category key for category thumbnails).
+let itemIndexSource = null;
+let itemIndex = null;
+function findItemIdentity(prompt, params) {
+  if (itemIndexSource !== siteData) {
+    itemIndexSource = siteData;
+    itemIndex = new Map();
+    const add = (categoryKey, items) => {
+      for (const [itemKey, item] of Object.entries(items || {})) {
+        if (item?.description && !itemIndex.has(item.description)) {
+          itemIndex.set(item.description, { categoryKey, itemKey });
+        }
+      }
+    };
+    for (const [categoryKey, category] of Object.entries(siteData?.categories || {})) {
+      add(categoryKey, category.items);
+    }
+    add("seasonal", siteData?.seasonal_gallery?.items);
+  }
+  const byPrompt = itemIndex.get(prompt);
+  if (byPrompt) {
+    return byPrompt;
+  }
+  if (params.itemKey) {
+    const isCategory = !!siteData?.categories?.[params.itemKey];
+    return { categoryKey: isCategory ? params.itemKey : "", itemKey: params.itemKey };
+  }
+  return null;
+}
+// --- findItemIdentity end ---
+
+// --- styleForItem start ---
+// The style one item uses. A specific selector choice applies to every item.
+// Mixed picks per item from hash(day + item key): from the archive's baked
+// styles when it answered, otherwise from the free styles of COLORING_STYLES.
+function styleForItem(identity, prompt) {
+  if (currentColoringStyle !== MIXED_STYLE) {
+    return currentColoringStyle;
+  }
+  const itemKey = identity?.itemKey || prompt;
+  if (archiveMod && archiveDays) {
+    return archiveMod.resolveItemImage({
+      days: archiveDays,
+      categoryKey: identity?.categoryKey || "",
+      itemKey,
+      selection: MIXED_STYLE,
+    }).style;
+  }
+  const free = Object.keys(COLORING_STYLES)
+    .filter(key => key && !COLORING_STYLES[key].alias && !COLORING_STYLES[key].paid)
+    .sort();
+  const today = new Date().toISOString().slice(0, 10);
+  return free[stringToHash(`${today}|${itemKey}`) % free.length];
+}
+// --- styleForItem end ---
+
+// --- archiveImageUrl start ---
+// Baked image for an item (L1 to L5 through resolveSlot), or null to use the Worker.
+function archiveImageUrl(identity, style) {
+  if (!archiveMod || !archiveDays || !identity) {
+    return null;
+  }
+  return archiveMod.resolveItemImage({
+    days: archiveDays,
+    categoryKey: identity.categoryKey,
+    itemKey: identity.itemKey,
+    selection: style,
+  });
+}
+// --- archiveImageUrl end ---
+
 // --- API Functions ---
+// --- getImageUrl start ---
 function getImageUrl(prompt, params = {}) {
   try {
     // Static mode: resolve to local image path if available
@@ -1447,19 +1568,39 @@ function getImageUrl(prompt, params = {}) {
       }
     }
 
+    // Mixed picks a style per item; a specific style applies to every item
+    const identity = findItemIdentity(prompt, params);
+    const itemStyle = styleForItem(identity, prompt);
+
     if (DEBUG_MODE) {
-      debug.log(`getImageUrl called with currentColoringStyle: "${currentColoringStyle}"`);
+      debug.log(`getImageUrl called with item style: "${itemStyle}"`);
     }
 
-    // Include current style in cache key
-    const cacheKey = JSON.stringify({ prompt, params, style: currentColoringStyle });
+    // Include the item style and the archive day in the cache key
+    const cacheKey = JSON.stringify({
+      prompt,
+      params,
+      style: currentColoringStyle,
+      archive: archiveDays ? archiveDays[0].date : "",
+    });
 
     // Check if we have this URL cached
     if (imageUrlCache.has(cacheKey)) {
       if (DEBUG_MODE) {
-        debug.log(`Using cached URL for style "${currentColoringStyle}"`);
+        debug.log(`Using cached URL for style "${itemStyle}"`);
       }
       return imageUrlCache.get(cacheKey);
+    }
+
+    // Archive first: baked images through the fallback ladder. A paid-only style
+    // is locked and requests nothing; an unanswered archive keeps the Worker path.
+    const archived = archiveImageUrl(identity, itemStyle);
+    if (archived?.locked) {
+      return LOCKED_IMAGE_URL;
+    }
+    if (archived?.url) {
+      imageUrlCache.set(cacheKey, archived.url);
+      return archived.url;
     }
 
     const fullParams = { ...DEFAULT_IMAGE_PARAMS, ...params };
@@ -1486,9 +1627,9 @@ function getImageUrl(prompt, params = {}) {
     }
 
     // Add current coloring style to the prompt with HIGH PRIORITY
-    const styleConfig = COLORING_STYLES[currentColoringStyle];
+    const styleConfig = COLORING_STYLES[itemStyle];
     if (DEBUG_MODE) {
-      debug.log(`[getImageUrl] currentColoringStyle: "${currentColoringStyle}"`);
+      debug.log(`[getImageUrl] itemStyle: "${itemStyle}"`);
       debug.log(`[getImageUrl] styleConfig:`, styleConfig);
       debug.log(`[getImageUrl] styleConfig.prompt:`, styleConfig?.prompt);
       debug.log(`[getImageUrl] enhancedPrompt BEFORE style:`, enhancedPrompt);
@@ -1499,7 +1640,7 @@ function getImageUrl(prompt, params = {}) {
     if (styleConfig && styleConfig.prompt) {
       // Special handling for painted preview style - generate colored artwork instead of line art.
       // Hand-colored pencil aesthetic, not watercolor/3D.
-      if (currentColoringStyle === "painted_preview") {
+      if (itemStyle === "painted_preview") {
         coloringPrompt = `${styleConfig.prompt}, coloring page of ${enhancedPrompt}, hand-colored with colored pencils, visible pencil strokes, limited pencil palette, slightly imperfect, not digitally rendered`;
         if (DEBUG_MODE) {
           debug.log(`Applied PAINTED PREVIEW style - generating COLORED artwork`);
@@ -1508,7 +1649,7 @@ function getImageUrl(prompt, params = {}) {
         // Put style at the BEGINNING for maximum priority and effect
         coloringPrompt = `${styleConfig.prompt}, coloring page of ${enhancedPrompt}, black and white line art, no color, no shading, no grayscale, pure outlines only, EMPHASIZE THE STYLE: ${styleConfig.prompt}`;
         if (DEBUG_MODE) {
-          debug.log(`Applied DOMINANT style "${currentColoringStyle}": ${styleConfig.prompt}`);
+          debug.log(`Applied DOMINANT style "${itemStyle}": ${styleConfig.prompt}`);
         }
       }
     } else {
@@ -1589,6 +1730,7 @@ function getImageUrl(prompt, params = {}) {
     return "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIj48cmVjdCB3aWR0aD0iMTAwJSIgaGVpZ2h0PSIxMDAlIiBmaWxsPSIjZjBmMGYwIi8+PHRleHQgeD0iNTAlIiB5PSI1MCUiIGZvbnQtc2l6ZT0iMjAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGFsaWdubWVudC1iYXNlbGluZT0ibWlkZGxlIiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiIgZmlsbD0iIzk5OTk5OSI+SW1hZ2UgRXJyb3I8L3RleHQ+PC9zdmc+";
   }
 }
+// --- getImageUrl end ---
 
 /** Persist the in-memory image URL cache to localStorage (throttled). */
 let _lastImageCacheSave = 0;
@@ -4119,6 +4261,7 @@ function renderSkeletonGrid(hash) {
   return `<div class="${gridClass} px-4 py-6">${cards}</div>`;
 }
 
+// --- handleRouteChange start ---
 function handleRouteChange() {
   showLoading(true);
   const hash = window.location.hash || "#";
@@ -4222,10 +4365,14 @@ function handleRouteChange() {
           }
 
           // Apply the style from the URL before rendering
-          if (styleKey && COLORING_STYLES[styleKey] && styleKey !== currentColoringStyle) {
+          if (
+            styleKey &&
+            (COLORING_STYLES[styleKey] || styleKey === MIXED_STYLE) &&
+            styleKey !== currentColoringStyle
+          ) {
             currentColoringStyle = styleKey;
             imageUrlCache.clear();
-            const styleName = COLORING_STYLES[styleKey].name || styleKey;
+            const styleName = COLORING_STYLES[styleKey]?.name || "Mixed";
             showToast(`Applied shared style: ${styleName}`, "info", 2000);
             const styleSelector = document.getElementById("style-selector");
             if (styleSelector) {
@@ -4615,6 +4762,7 @@ function handleRouteChange() {
     }
   }, 100); // Short delay for visual feedback
 }
+// --- handleRouteChange end ---
 
 // --- AI Data Generation ---
 
@@ -6338,12 +6486,20 @@ function initThemeHandlers() {
 }
 
 // --- Style Selector Initialization ---
+// --- initStyleSelector start ---
 function initStyleSelector() {
   const styleSelector = document.getElementById("style-selector");
 
   if (styleSelector) {
     // Clear existing options
     styleSelector.innerHTML = "";
+
+    // Mixed is the default: each item gets its own style
+    const mixedOption = document.createElement("option");
+    mixedOption.value = MIXED_STYLE;
+    mixedOption.textContent = "Mixed";
+    mixedOption.className = "text-gray-800";
+    styleSelector.appendChild(mixedOption);
 
     // Dynamically populate options from COLORING_STYLES (aliases and paid-only styles stay hidden)
     Object.entries(COLORING_STYLES).forEach(([key, style]) => {
@@ -6358,7 +6514,7 @@ function initStyleSelector() {
     });
 
     // Load saved style from localStorage or use default
-    const savedStyle = resolveStyleKey(localStorage.getItem("colorverse-style") || "");
+    const savedStyle = resolveStyleKey(localStorage.getItem("colorverse-style") ?? MIXED_STYLE);
     currentColoringStyle = savedStyle;
     styleSelector.value = savedStyle;
 
@@ -6381,6 +6537,7 @@ function initStyleSelector() {
     console.warn("Style selector element not found");
   }
 }
+// --- initStyleSelector end ---
 
 // Load cached image URLs on startup
 function loadCachedImageUrls() {
@@ -6401,6 +6558,7 @@ function loadCachedImageUrls() {
 }
 
 // --- Initialization ---
+// --- initApp start ---
 document.addEventListener("DOMContentLoaded", async () => {
   try {
     debug.log("Initializing ColorVerse app...");
@@ -6433,20 +6591,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     currentSeason = getCurrentSeason();
     debug.log(`Setting up seasonal theme for: ${currentSeason}`);
 
-    // The daily set is the live view. The old gallery loads only when the
-    // archive is unreachable (window.cvDailySetReady is set in index.html).
-    const dailySetUp = window.cvDailySetReady
-      ? await Promise.race([
-          window.cvDailySetReady,
-          new Promise(resolve => setTimeout(() => resolve(false), 4000)),
-        ])
-      : false;
-    if (dailySetUp && !location.hash) {
-      document.getElementById("main-content")?.setAttribute("hidden", "");
-      document.body.classList.remove("loading");
-      debug.log("Daily set is live; the old gallery is not loaded");
-      return;
-    }
+    // Archive image source (never blocks the page for long; Worker path if it fails)
+    await loadArchiveSource();
 
     // Generate site data (this will use cache if available)
     await generateSiteData();
@@ -6486,6 +6632,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 });
+// --- initApp end ---
 
 // Clear cache function for development
 function clearAllCache() {
