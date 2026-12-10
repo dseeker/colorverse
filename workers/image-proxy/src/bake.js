@@ -36,6 +36,8 @@ import { CF_AI_MODEL } from "../../shared/constants.js";
 export const BAKE_TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 export const BAKE_STAGE_TTL_SECONDS = 3 * 24 * 60 * 60;
 export const BAKE_TICK_IMAGE_CALLS = 8;
+// After this many failed calls in a row the bake probes with one call per tick.
+export const BAKE_FAILURE_BREAK = 8;
 export const BAKE_TEXT_CALL_ESTIMATE = 86;
 const TEXT_BATCH_ATTEMPTS = 2;
 
@@ -268,7 +270,10 @@ export async function attemptSlot(env, state, day, slot) {
     current.status = "ok";
     current.width = image.width;
     current.height = image.height;
+    state.consecutiveFailures = 0;
   } catch (err) {
+    state.consecutiveFailures = (state.consecutiveFailures ?? 0) + 1;
+    console.error(`[bake] ${day} ${key} failed: ${err.message}`);
     current.lastError = String(err.message).slice(0, 200);
     if (/quota|429|exceed/i.test(err.message)) {
       current.status = "absent";
@@ -291,9 +296,12 @@ export async function runImageStep(env, state, day) {
     const current = state.slots[slotKey(slot)];
     return !current || current.status === "pending";
   });
+  // Circuit breaker: after a run of failures, probe with a single call per tick.
+  const tickLimit =
+    (state.consecutiveFailures ?? 0) >= BAKE_FAILURE_BREAK ? 1 : BAKE_TICK_IMAGE_CALLS;
   const jobs = [];
   for (const slot of pending) {
-    if (jobs.length >= BAKE_TICK_IMAGE_CALLS || state.calls >= cap) {
+    if (jobs.length >= tickLimit || state.calls >= cap) {
       break;
     }
     if (!budget.canSpendImage()) {
@@ -377,12 +385,15 @@ export function isAdminRequest(request, env) {
 // --- isAdminRequest end ---
 
 // --- redactStatus start ---
-// Public status omits lastError, which can carry Workers AI error text.
+// Public status keeps lastError truncated to 160 characters, for diagnosing
+// failed image calls. Only the admin view has the full text.
 export function redactStatus(payload) {
   const slots = Object.fromEntries(
     Object.entries(payload.slots).map(([key, row]) => {
       const rest = { ...row };
-      delete rest.lastError;
+      if (rest.lastError) {
+        rest.lastError = rest.lastError.slice(0, 160);
+      }
       return [key, rest];
     })
   );

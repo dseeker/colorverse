@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import worker from "../src/index.js";
 import {
+  BAKE_FAILURE_BREAK,
   BAKE_TEXT_MODEL,
   BAKE_STAGE_TTL_SECONDS,
   freshState,
@@ -285,6 +286,40 @@ describe("routes", () => {
   });
 });
 
+describe("circuit breaker", () => {
+  it("probes with a single call per tick after a run of failures", async () => {
+    const kv = makeKV();
+    await seedState(kv, { consecutiveFailures: BAKE_FAILURE_BREAK });
+    const ai = makeAI();
+    await runBakeTick(makeEnv(ai, kv), NOW);
+    expect(ai.calls.filter(c => c.model === CF_AI_MODEL)).toHaveLength(1);
+  });
+
+  it("returns to full ticks once a probe succeeds", async () => {
+    const kv = makeKV();
+    await seedState(kv, { consecutiveFailures: BAKE_FAILURE_BREAK });
+    await runBakeTick(makeEnv(makeAI(), kv), NOW);
+    const state = await loadState(kv, DAY);
+    expect(state.consecutiveFailures).toBe(0);
+  });
+
+  it("counts failures in a row and logs each one", async () => {
+    const kv = makeKV();
+    await seedState(kv);
+    const errors: unknown[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => errors.push(args.join(" "));
+    try {
+      await runBakeTick(makeEnv(makeAI({ imageError: "upstream 500" }), kv), NOW);
+    } finally {
+      console.error = original;
+    }
+    const state = await loadState(kv, DAY);
+    expect(state.consecutiveFailures).toBe(8);
+    expect(errors.length).toBe(8);
+  });
+});
+
 describe("cap and status", () => {
   it("settles leftover slots as absent once the full allowance is used", async () => {
     const kv = makeKV();
@@ -315,7 +350,11 @@ describe("cap and status", () => {
     const publicBody: any = await (
       await fetchWorker(`/bake/status?day=${DAY}`, makeEnv(makeAI(), kv, { CRON_ADMIN_TOKEN: "t" }))
     ).json();
-    expect(publicBody.slots[slotKey(first)]).toEqual({ status: "pending", attempts: 1 });
+    expect(publicBody.slots[slotKey(first)]).toEqual({
+      status: "pending",
+      attempts: 1,
+      lastError: "upstream 500",
+    });
     const adminRes = await worker.fetch(
       new Request(`${BASE}/bake/status?day=${DAY}`, { headers: { Authorization: "Bearer t" } }),
       makeEnv(makeAI(), kv, { CRON_ADMIN_TOKEN: "t" }),
