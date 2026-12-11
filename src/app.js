@@ -251,8 +251,8 @@ function changeColoringStyle(rawStyle) {
 
 // --- Item URL format: #item/<styleKey>/<categoryKey>/<itemKey>?<params> ---
 // The style is a path segment (always present, even "classic") so share
-// links reproduce the exact image. Snapshot params (t/d/cat) carry the
-// title + description so links survive catalog regenerations.
+// links reproduce the exact image. The title and description come from the
+// day's catalog, so the link needs no extra parameters.
 
 // Parse the style/category/item from the current hash.
 // Returns { styleKey, categoryKey, itemKey } or null.
@@ -289,7 +289,6 @@ function parseItemHash(hash) {
 // --- parseItemHash end ---
 
 // Build a canonical #item/ URL in the new 3-segment format.
-// Preserves existing snapshot params (t/d/cat) if params not provided.
 function buildItemHash(styleKey, categoryKey, itemKey, params) {
   const safeStyle = styleKey || "classic";
   let qs = "";
@@ -312,7 +311,7 @@ function syncStyleToHash(styleKey) {
   if (!parsed) {
     return;
   }
-  // Preserve snapshot params but drop legacy ?style= (now in path)
+  // Keep any query parameters but drop legacy ?style= (now in the path)
   const path = hash.substring("#item/".length);
   const [, queryString] = path.split("?");
   const params = new URLSearchParams(queryString || "");
@@ -321,85 +320,6 @@ function syncStyleToHash(styleKey) {
   if (newHash !== hash) {
     history.replaceState(null, "", newHash);
   }
-}
-
-// --- Item snapshot in share URL ---
-// The share URL carries the item's title + description so the link is
-// self-contained: even if the catalog regenerates with different prompts
-// (or the item key is deleted entirely), a recipient sees the same image.
-// Encoding is base64url (URL-safe, no padding). We also set ?cat=<title>
-// so the breadcrumb can render the category name even if the category no
-// longer exists in the current catalog.
-function encodeItemSnapshot(str) {
-  // base64url: standard base64 with +/→-_, stripped padding
-  const b64 = btoa(unescape(encodeURIComponent(str)));
-  return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function decodeItemSnapshot(b64url) {
-  if (!b64url) {
-    return null;
-  }
-  try {
-    const b64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
-    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    return decodeURIComponent(escape(atob(padded)));
-  } catch (e) {
-    return null;
-  }
-}
-
-// Stamp the current item's title + description into the URL hash so the
-// Share button (which reads window.location.href) carries the snapshot.
-// Called from renderItem after the item data is resolved.
-function syncItemSnapshotToHash(itemData, category) {
-  const hash = window.location.hash || "";
-  if (!hash.startsWith("#item/")) {
-    return;
-  }
-  const parsed = parseItemHash(hash);
-  if (!parsed) {
-    return;
-  }
-  // Preserve existing params (minus legacy ?style= which is now in path)
-  const path = hash.substring("#item/".length);
-  const [, queryString] = path.split("?");
-  const params = new URLSearchParams(queryString || "");
-  params.delete("style");
-  if (itemData?.title) {
-    params.set("t", encodeItemSnapshot(itemData.title));
-  }
-  if (itemData?.description) {
-    params.set("d", encodeItemSnapshot(itemData.description));
-  }
-  if (category?.title) {
-    params.set("cat", encodeItemSnapshot(category.title));
-  }
-  const newHash = buildItemHash(parsed.styleKey, parsed.categoryKey, parsed.itemKey, params);
-  if (newHash !== hash) {
-    history.replaceState(null, "", newHash);
-  }
-}
-
-// Parse the snapshot (t, d, cat) from the current hash, if present.
-function readItemSnapshotFromHash() {
-  const hash = window.location.hash || "";
-  if (!hash.startsWith("#item/")) {
-    return null;
-  }
-  const path = hash.substring("#item/".length);
-  const [, queryString] = path.split("?");
-  if (!queryString) {
-    return null;
-  }
-  const params = new URLSearchParams(queryString);
-  const t = decodeItemSnapshot(params.get("t"));
-  const d = decodeItemSnapshot(params.get("d"));
-  const cat = decodeItemSnapshot(params.get("cat"));
-  if (!t && !d) {
-    return null;
-  }
-  return { title: t, description: d, categoryTitle: cat };
 }
 
 // --- reloadAllImages start ---
@@ -2460,12 +2380,6 @@ function renderItem(itemData, categoryKey, itemKey) {
     items: {},
   };
 
-  // Stamp the item's title + description into the URL hash so the Share
-  // button (which reads window.location.href) carries a self-contained
-  // snapshot. This is a no-op if the hash already carries a matching
-  // snapshot. We do it before rendering so the share URL is ready.
-  syncItemSnapshotToHash(itemData, category);
-
   // The image and the style select come from the same card logic. An item with no
   // image in the day shows the empty placeholder.
   const generationParams = { itemKey: itemKey, seed: getDeterministicSeed(categoryKey, itemKey) };
@@ -3867,42 +3781,9 @@ function handleRouteChange() {
           }
 
           // The item and its category come from the day's site data.
-          let categoryData = siteData?.categories?.[categoryKey] ?? null;
-          let itemData = categoryData?.items?.[itemKey] ?? null;
+          const categoryData = siteData?.categories?.[categoryKey] ?? null;
+          const itemData = categoryData?.items?.[itemKey] ?? null;
           const archiveItem = itemData?.archive ? itemData : null;
-
-          // Fall back to / augment with the snapshot encoded in the URL.
-          // This keeps shared links working across catalog regenerations:
-          // if the item was deleted or its description changed, the
-          // snapshot's title + description still drive the image.
-          const snapshot = archiveItem ? null : readItemSnapshotFromHash();
-          if (snapshot) {
-            if (!itemData) {
-              // Item no longer in the catalog — reconstruct from snapshot
-              itemData = {
-                title: snapshot.title || itemKey.replace(/_/g, " "),
-                description: snapshot.description || snapshot.title || itemKey.replace(/_/g, " "),
-              };
-              // Category may also be gone — reconstruct a minimal shell
-              if (!categoryData) {
-                categoryData = {
-                  title: snapshot.categoryTitle || categoryKey.replace(/_/g, " "),
-                  items: {},
-                };
-              }
-              showToast("Showing shared page (item not in current catalog)", "info", 3000);
-            } else {
-              // Item exists — prefer the snapshot's description so the
-              // image matches what the sender saw, but keep the live item's
-              // other fields intact.
-              if (snapshot.description) {
-                itemData.description = snapshot.description;
-              }
-              if (snapshot.title) {
-                itemData.title = snapshot.title;
-              }
-            }
-          }
 
           mainContent.innerHTML = renderItem(itemData, categoryKey, itemKey);
           mainContent.classList.remove("hidden");
