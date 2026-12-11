@@ -114,11 +114,23 @@ export async function loadTodaySet(today = utcToday()) {
   if (!index) {
     return loadDay(today);
   }
-  const date = view.pickDayFromIndex(index, today);
-  if (!date) {
-    throw new Error("no baked day in the archive yet");
+  // Newest first: a day whose manifest is invalid or has no baked pages is skipped,
+  // so an old or empty day cannot hide the newest good one.
+  const candidates = view
+    .daysInIndex(index)
+    .filter(date => date <= today)
+    .slice(0, 5);
+  for (const date of candidates) {
+    try {
+      const day = await loadDay(date);
+      if (view.hasBakedPages(day.manifest)) {
+        return day;
+      }
+    } catch {
+      // try the next day
+    }
   }
-  return loadDay(date);
+  throw new Error("no valid baked day in the archive");
 }
 // --- loadTodaySet end ---
 
