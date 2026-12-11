@@ -944,6 +944,44 @@ function setupImageHoverPreview(imageElement) {
 // --- setupImageHoverPreview end ---
 
 // --- Lazy Loading Setup ---
+// --- isArchiveImageUrl start ---
+// True for a file in the daily archive (static, cached on the CDN).
+function isArchiveImageUrl(src) {
+  return /^https:\/\/colorverse-archive-[\d-]+\.pages\.dev\//.test(src || "");
+}
+// --- isArchiveImageUrl end ---
+
+// --- loadArchiveThumb start ---
+// Show an archive thumbnail as soon as it has loaded. No fade and no dimming:
+// the spinner is removed when the image arrives, or the error mark when it fails.
+function loadArchiveThumb(img, src) {
+  const indicator = img.parentNode?.querySelector(".image-loading-indicator");
+  const hide = () => {
+    if (indicator) {
+      indicator.style.display = "none";
+    }
+  };
+  if (img.getAttribute("src") === src && img.complete && img.naturalWidth > 0) {
+    img.classList.remove("loading", "error");
+    hide();
+    setupImageHoverPreview(img);
+    return;
+  }
+  img.decoding = "async";
+  img.onload = () => {
+    img.classList.remove("loading", "error");
+    hide();
+    setupImageHoverPreview(img);
+  };
+  img.onerror = () => {
+    img.classList.remove("loading");
+    img.classList.add("error");
+    hide();
+  };
+  img.setAttribute("src", src);
+}
+// --- loadArchiveThumb end ---
+
 function setupLazyLoading() {
   // Clear any existing observers to prevent duplicates
   if (window.imageObserver) {
@@ -980,8 +1018,13 @@ function setupLazyLoading() {
 
           if (src) {
             debug.log("Image intersecting viewport, loading:", src);
-            // Add to the staggered loading queue
-            imageLoadQueue.add(lazyImage, src);
+            if (isArchiveImageUrl(src)) {
+              // Static CDN files: load now, in parallel, no queue delay.
+              loadArchiveThumb(lazyImage, src);
+            } else {
+              // Other images keep the rate-limited queue.
+              imageLoadQueue.add(lazyImage, src);
+            }
 
             // Stop observing the image
             observer.unobserve(lazyImage);
@@ -991,8 +1034,8 @@ function setupLazyLoading() {
     },
     {
       root: null, // viewport
-      rootMargin: "50px", // Load images when they're 50px from viewport
-      threshold: 0.1, // 10% of the item visible
+      rootMargin: "300px", // start loading shortly before the image scrolls into view
+      threshold: 0.01,
     }
   );
 
