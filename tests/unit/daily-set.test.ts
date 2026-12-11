@@ -16,6 +16,7 @@ const row = (group: string, subjectId: string, style: string, status = "ok") => 
 // --- row end ---
 
 const manifest = {
+  schemaVersion: 1,
   date: DAY,
   slots: [
     row("animals_pets", "cat", "classic"),
@@ -27,6 +28,7 @@ const manifest = {
 };
 
 const catalog = {
+  schemaVersion: 1,
   date: DAY,
   groups: { animals_pets: { cat: { title: "Sleepy Cat", description: "A cat." } } },
 };
@@ -328,3 +330,82 @@ describe("archive category items and per-card styles", () => {
   });
 });
 // --- archive card tests end ---
+
+describe("schema checks in loadDay, itemDescription and itemKeywords", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("treats a manifest without schemaVersion or with an unknown one as unavailable, warning once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { schemaVersion: _ignored, ...unversioned } = manifest;
+    stubArchive({ [`${BASE}/${DAY}/manifest.json`]: unversioned });
+    const { loadDay, loadArchiveDay } = await import("../../src/services/dailySet.js");
+    await expect(loadDay(DAY)).rejects.toMatchObject({ status: 0 });
+    await expect(loadDay(DAY)).rejects.toMatchObject({ status: 0 });
+    const rejected = warn.mock.calls.filter(call => String(call[0]).includes("manifest rejected"));
+    expect(rejected).toHaveLength(1);
+    expect(await loadArchiveDay(DAY)).toBeNull();
+    stubArchive({ [`${BASE}/${DAY}/manifest.json`]: { ...manifest, schemaVersion: 2 } });
+    await expect(loadDay("2027-01-07")).rejects.toMatchObject({ status: 0 });
+    warn.mockRestore();
+  });
+
+  it("drops an invalid catalog and still loads the day", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    stubArchive({
+      [`${BASE}/${DAY}/manifest.json`]: manifest,
+      [`${BASE}/${DAY}/catalog.json`]: { ...catalog, schemaVersion: 7 },
+    });
+    const { loadDay } = await import("../../src/services/dailySet.js");
+    const day = await loadDay(DAY);
+    expect(day.catalog).toBeNull();
+    expect(day.manifest.slots).toHaveLength(4);
+    warn.mockRestore();
+  });
+
+  it("keeps a valid catalog", async () => {
+    stubArchive({
+      [`${BASE}/${DAY}/manifest.json`]: manifest,
+      [`${BASE}/${DAY}/catalog.json`]: catalog,
+    });
+    const { loadDay } = await import("../../src/services/dailySet.js");
+    expect((await loadDay(DAY)).catalog).toEqual(catalog);
+  });
+
+  it("itemDescription and itemKeywords use model values only", async () => {
+    const { itemDescription, itemKeywords, archiveCategoryItems } =
+      await import("../../src/services/dailySet.js");
+    const cat = {
+      groups: {
+        animals_pets: {
+          cat: {
+            title: "Sleepy Cat",
+            description: " A cat naps. ",
+            keywords: ["cat", "nap", 3],
+            source: "model",
+          },
+          dog: {
+            title: "Dog",
+            description: "Fallback text.",
+            keywords: ["dog"],
+            source: "fallback",
+          },
+        },
+      },
+    };
+    expect(itemDescription(cat, "animals_pets", "cat")).toBe("A cat naps.");
+    expect(itemKeywords(cat, "animals_pets", "cat")).toEqual(["cat", "nap"]);
+    expect(itemDescription(cat, "animals_pets", "dog")).toBeNull();
+    expect(itemKeywords(cat, "animals_pets", "dog")).toEqual([]);
+    expect(itemDescription(null, "animals_pets", "cat")).toBeNull();
+    expect(itemKeywords(undefined, "x", "y")).toEqual([]);
+    const items = archiveCategoryItems(manifest, "animals", cat);
+    const catItem = items.find((item: { subjectId: string }) => item.subjectId === "cat");
+    expect(catItem).toMatchObject({ description: "A cat naps.", keywords: ["cat", "nap"] });
+  });
+});

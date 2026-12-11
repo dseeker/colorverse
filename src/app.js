@@ -290,114 +290,27 @@ function getDeterministicSeedFromItemKey(itemKey) {
   return stringToHash(itemKey);
 }
 
-// Coloring book styles configuration
-const COLORING_STYLES = {
-  "": {
-    name: "Classic Style",
-    prompt: "",
-    description: "Traditional simple coloring book style",
-  },
-  "bold-simple": {
-    name: "Bold & Easy",
-    prompt:
-      "bold thick outlines, heavy line weight, simple clean shapes, easy to color, thick borders, bold line art style, high contrast black lines, no thin lines",
-    description: "Thick, clean outlines perfect for beginners",
-  },
-  intricate: {
-    name: "Intricate & Detailed",
-    prompt:
-      "highly detailed line art, fine hairline strokes, ornate intricate patterns, dense complex details, fine line patterns, decorative elements, precise detailed outlines",
-    description: "Complex detailed patterns for advanced colorists",
-  },
-  geometric: {
-    name: "Geometric",
-    prompt:
-      "geometric precision, angular shapes, symmetrical forms, faceted low-poly planes, crystalline structures, strict geometric design, clean geometric outlines, no curves",
-    description: "Perfectly symmetrical geometric shapes and mathematical patterns",
-  },
-  doodle: {
-    name: "Doodle & Sketch",
-    prompt:
-      "hand-drawn sketchy line art, loose pencil strokes, spontaneous scribbled lines, loose informal drawing style, imperfect hand-drawn lines, rough sketchy outlines, black and white sketch",
-    description: "Spontaneous, hand-drawn artistic expression with pencil sketch lines",
-  },
-  whimsical: {
-    name: "Whimsical & Playful",
-    prompt:
-      "whimsical storybook illustration style, playful ornamental flourishes, charming illustrative design, lighthearted decorative elements, storybook illustration style, playful line art",
-    description: "Charming, imaginative designs with fantasy elements",
-  },
-  vintage: {
-    name: "Vintage & Retro",
-    prompt:
-      "vintage art nouveau style, retro classic illustration, ornate decorative borders, antique design aesthetic, old-fashioned ornate details, vintage line art style",
-    description: "Nostalgic designs inspired by past eras",
-  },
-  fantasy: {
-    name: "Fantasy & Surreal",
-    prompt:
-      "fantasy epic illustration style, mythical ornamental elements, otherworldly dreamlike design, enchanted decorative motifs, mystical ethereal line art, fantasy artwork style, black and white fantasy",
-    description: "Imaginative scenes with mythical and magical elements",
-  },
-  children_friendly: {
-    // Alias of bold-simple (prebake-plan-v4 decision A): kept for old links,
-    // hidden from the selector and never baked.
-    alias: "bold-simple",
-    name: "Children Friendly",
-    prompt:
-      "extra thick outlines, bold heavy lines, simple clean shapes, chunky cartoon style, thick borders, easy to color, large unbroken areas, bold cartoon line art",
-    description: "Extra simple drawings with thick lines, perfect for young children",
-  },
-  futuristic: {
-    name: "Futuristic & Sci-Fi",
-    prompt:
-      "futuristic sci-fi design, sleek technological outlines, cyberpunk angular features, space-age design, high-tech geometric patterns, digital circuit aesthetics, futuristic line art",
-    description: "Cutting-edge futuristic designs with sci-fi and tech elements",
-  },
-  minimalist: {
-    name: "Minimalist & One-Line",
-    prompt:
-      "minimalist line art, clean essential strokes, elegant simplicity, minimal form, clean unbroken lines, simple minimal aesthetic, reduced line art",
-    description: "Modern elegant style with minimal lines",
-  },
-  architectural: {
-    name: "Technical",
-    prompt:
-      "technical blueprint line art, precise engineering lines, mechanical diagram style, architectural drawing style, technical schematic look, engineered precision, structured technical line art",
-    description: "Precise, structured technical drawings and mechanical diagrams",
-  },
-  organic: {
-    name: "Organic & Nature",
-    prompt:
-      "organic natural flowing line art, botanical line patterns, leaf vein line designs, flowing nature-inspired curves, organic botanical line art, flowing organic outlines",
-    description: "Natural forms and textures inspired by nature",
-  },
-  zentangle: {
-    name: "Zentangle Style",
-    prompt:
-      "zentangle meditation art, repetitive intricate patterns, detailed tangle designs, structured tangle motifs, complex repeating patterns, zen-inspired line patterns, zentangle line art",
-    description: "Detailed repetitive patterns for meditative coloring",
-  },
-  kawaii: {
-    name: "Kawaii & Cute",
-    prompt:
-      "kawaii cute illustration style, chibi cartoon design, round bubbly shapes, cute character line art, super cute Japanese aesthetic, endearing kawaii outlines, kawaii line art",
-    description: "Adorable Japanese-inspired cute character style",
-  },
-  mosaic: {
-    name: "Mosaic Style",
-    prompt:
-      "mosaic tile line art, tessellated geometric segments, tiled mosaic art style, segmented geometric patterns, mosaic tile outlines, black and white mosaic design",
-    description: "Artistic mosaic patterns with tile-like segments",
-  },
-  painted_preview: {
-    name: "Painted Preview",
-    paid: true,
-    prompt:
-      "hand-colored with colored pencils, visible pencil strokes and slight color spills outside the lines, modest limited pencil palette with soft pastel and earthy tones, slightly uneven color application, manual hand-coloring feel, not digitally rendered, not photorealistic, not 3D, coloring page coloring, simple gentle pencil textures, slightly imperfect human touch, gentle shading with colored pencil",
-    description: "A hand-colored preview with simple colored pencils — accessible, not perfect",
-  },
-};
+// Coloring book styles: the one list is src/shared/prompts.js COLORING_STYLES, handed over by the
+// inline module in index.html as window.CV_STYLES. Filled in at the start of the
+// DOMContentLoaded handler, before anything renders.
+let COLORING_STYLES = {};
+// Categories: the one list is src/shared/categories.js CATEGORIES (window.CV_CATEGORIES).
+let CATEGORIES = [];
+// The 25 content categories (no seasonal pseudo-category), in display order.
+let CONTENT_CATEGORY_KEYS = [];
+
+// --- loadSharedModules start ---
+async function loadSharedModules() {
+  if (window.cvModulesReady) {
+    await window.cvModulesReady;
+  }
+  COLORING_STYLES = window.CV_STYLES || {};
+  CATEGORIES = window.CV_CATEGORIES || [];
+  CONTENT_CATEGORY_KEYS = CATEGORIES.filter(category => !category.pseudo).map(
+    category => category.key
+  );
+}
+// --- loadSharedModules end ---
 
 // Global state for current coloring style
 // Selector value for Mixed: every item gets its own style (see styleForItem).
@@ -1675,7 +1588,8 @@ function archiveCategory(categoryKey, category) {
   for (const row of rows) {
     items[row.subjectId] = {
       title: row.title,
-      description: `${row.title} coloring page`,
+      description: row.description ?? `${row.title} coloring page`,
+      keywords: row.keywords,
       archive: { groupKey: row.groupKey, subjectId: row.subjectId },
     };
   }
@@ -5296,39 +5210,50 @@ const categoryLoadingState = {
 const CATEGORY_EXPANSION_SIZE = 12;
 const CATEGORY_TARGET_SIZE = 160;
 
+const FRONT_PAGE_SAMPLE_ITEMS = {
+  animals: `{ "sample_item": { "title": "Majestic Mountain Eagle", "description": "A detailed animal coloring page" } } }`,
+  fantasy: `{ "sample_item": { "title": "Enchanted Forest Dragon", "description": "A detailed fantasy coloring page" } } }`,
+  mandalas: `{ "sample_item": { "title": "Cosmic Flower Mandala", "description": "A detailed mandala coloring page" } } }`,
+  vehicles: `{ "sample_item": { "title": "Vintage Racing Speedster", "description": "A detailed vehicle coloring page" } } }`,
+  nature: `{ "sample_item": { "title": "Sunset Forest Clearing", "description": "A detailed nature coloring page" } } }`,
+  food: `{ "sample_item": { "title": "Gourmet Pizza Delight", "description": "A detailed food coloring page" } } }`,
+  space: `{ "sample_item": { "title": "Galactic Space Station", "description": "A detailed space coloring page" } } }`,
+  abstract: `{ "sample_item": { "title": "Flowing Energy Patterns", "description": "A detailed abstract coloring page" } } }`,
+  flowers: `{ "sample_item": { "title": "Rose Garden Paradise", "description": "A detailed flower coloring page" } } }`,
+  ocean: `{ "sample_item": { "title": "Coral Reef Adventure", "description": "A detailed ocean coloring page" } } }`,
+  dinosaurs: `{ "sample_item": { "title": "T-Rex Jungle Hunter", "description": "A detailed dinosaur coloring page" } } }`,
+  mythical: `{ "sample_item": { "title": "Phoenix Fire Dancer", "description": "A detailed mythical creature coloring page" } } }`,
+  birds: `{ "sample_item": { "title": "Peacock Feather Glory", "description": "A detailed bird coloring page" } } }`,
+  architecture: `{ "sample_item": { "title": "Gothic Cathedral Spires", "description": "A detailed architecture coloring page" } } }`,
+  sports: `{ "sample_item": { "title": "Soccer Championship Match", "description": "A detailed sports coloring page" } } }`,
+  memes: `{ "sample_item": { "title": "Viral Cat Sensation", "description": "A detailed meme coloring page" } } }`,
+  adult_zen: `{ "sample_item": { "title": "Wine Cellar Meditation", "description": "A detailed zen coloring page" } } }`,
+  spicy_bold: `{ "sample_item": { "title": "Skull Rock Anthem", "description": "A detailed bold coloring page" } } }`,
+  children_characters: `{ "sample_item": { "title": "Happy Teddy Bear Picnic", "description": "A detailed children's character coloring page" } } }`,
+  vintage_retro: `{ "sample_item": { "title": "1950s Diner Dreams", "description": "A detailed vintage coloring page" } } }`,
+  gaming_tech: `{ "sample_item": { "title": "Cyber Robot Guardian", "description": "A detailed gaming coloring page" } } }`,
+  holidays: `{ "sample_item": { "title": "Christmas Morning Magic", "description": "A detailed holiday coloring page" } } }`,
+  music_dance: `{ "sample_item": { "title": "Jazz Orchestra Night", "description": "A detailed music coloring page" } } }`,
+  steampunk: `{ "sample_item": { "title": "Clockwork Airship Captain", "description": "A detailed steampunk coloring page" } } }`,
+  tribal_ethnic: `{ "sample_item": { "title": "Aztec Sun Ceremony", "description": "A detailed tribal coloring page" } } }`,
+};
+
+// --- categoryPromptLine start ---
+// One category line of the front page prompt: title, description and keywords come from CATEGORIES.
+function categoryPromptLine(key) {
+  const category = CATEGORIES.find(entry => entry.key === key);
+  return `    ${JSON.stringify(key)}: { "title": ${JSON.stringify(category.title)}, "description": ${JSON.stringify(category.description)}, "keywords": ${JSON.stringify(category.keywords).replace(/","/g, '", "')}, "items": ${FRONT_PAGE_SAMPLE_ITEMS[key]} }`;
+}
+// --- categoryPromptLine end ---
+
 // Generate just the front page data (brand, seasonal, and basic category info)
+// --- fetchFrontPageData start ---
 async function fetchFrontPageData() {
   const currentSeason = getCurrentSeason();
   const seasonalTheme = SEASONAL_THEMES[currentSeason];
 
   // Define the 25 categories with just basic info for the front page
-  const categoryList = [
-    "animals",
-    "fantasy",
-    "mandalas",
-    "vehicles",
-    "nature",
-    "food",
-    "space",
-    "abstract",
-    "flowers",
-    "ocean",
-    "dinosaurs",
-    "mythical",
-    "birds",
-    "architecture",
-    "sports",
-    "memes",
-    "adult_zen",
-    "spicy_bold",
-    "children_characters",
-    "vintage_retro",
-    "gaming_tech",
-    "holidays",
-    "music_dance",
-    "steampunk",
-    "tribal_ethnic",
-  ];
+  const categoryList = [...CONTENT_CATEGORY_KEYS];
 
   const prompt = `
 Generate front page data for 'ColorVerse', a free coloring page website.
@@ -5358,33 +5283,10 @@ The output MUST be a valid JSON object with this EXACT structure:
     }
   },
   "categories": {
-    "animals": { "title": "Animal Kingdom", "description": "Discover the wonderful world of animals from cute pets to wild creatures.", "keywords": ["animals", "wildlife", "pets", "zoo", "creatures"], "items": { "sample_item": { "title": "Majestic Mountain Eagle", "description": "A detailed animal coloring page" } } },
-    "fantasy": { "title": "Fantasy & Magic", "description": "Enter magical realms filled with dragons, unicorns, and mystical adventures.", "keywords": ["fantasy", "magic", "dragons", "unicorns", "mystical"], "items": { "sample_item": { "title": "Enchanted Forest Dragon", "description": "A detailed fantasy coloring page" } } },
-    "mandalas": { "title": "Mandala Meditation", "description": "Find peace and focus with intricate mandala patterns for mindful coloring.", "keywords": ["mandalas", "meditation", "patterns", "zen", "mindfulness"], "items": { "sample_item": { "title": "Cosmic Flower Mandala", "description": "A detailed mandala coloring page" } } },
-    "vehicles": { "title": "Vehicles & Transportation", "description": "Explore cars, trucks, planes, and all kinds of amazing vehicles.", "keywords": ["vehicles", "cars", "trucks", "planes", "transportation"], "items": { "sample_item": { "title": "Vintage Racing Speedster", "description": "A detailed vehicle coloring page" } } },
-    "nature": { "title": "Nature & Landscapes", "description": "Beautiful scenes from nature including forests, mountains, and gardens.", "keywords": ["nature", "landscapes", "trees", "flowers", "outdoors"], "items": { "sample_item": { "title": "Sunset Forest Clearing", "description": "A detailed nature coloring page" } } },
-    "food": { "title": "Delicious Food & Treats", "description": "Tasty treats, healthy foods, and culinary delights to color.", "keywords": ["food", "treats", "cooking", "desserts", "cuisine"], "items": { "sample_item": { "title": "Gourmet Pizza Delight", "description": "A detailed food coloring page" } } },
-    "space": { "title": "Space & Astronomy", "description": "Blast off to explore planets, stars, and cosmic adventures.", "keywords": ["space", "planets", "stars", "astronomy", "rockets"], "items": { "sample_item": { "title": "Galactic Space Station", "description": "A detailed space coloring page" } } },
-    "abstract": { "title": "Abstract Art", "description": "Creative abstract designs and artistic patterns for imagination.", "keywords": ["abstract", "art", "patterns", "creative", "artistic"], "items": { "sample_item": { "title": "Flowing Energy Patterns", "description": "A detailed abstract coloring page" } } },
-    "flowers": { "title": "Beautiful Flowers", "description": "Gorgeous floral designs from simple blooms to elaborate bouquets.", "keywords": ["flowers", "floral", "gardens", "blooms", "botanical"], "items": { "sample_item": { "title": "Rose Garden Paradise", "description": "A detailed flower coloring page" } } },
-    "ocean": { "title": "Ocean & Sea Life", "description": "Dive into underwater worlds filled with sea creatures and coral reefs.", "keywords": ["ocean", "sea", "marine", "underwater", "aquatic"], "items": { "sample_item": { "title": "Coral Reef Adventure", "description": "A detailed ocean coloring page" } } },
-    "dinosaurs": { "title": "Prehistoric Dinosaurs", "description": "Travel back in time to the age of mighty dinosaurs and ancient creatures.", "keywords": ["dinosaurs", "prehistoric", "fossils", "ancient", "paleontology"], "items": { "sample_item": { "title": "T-Rex Jungle Hunter", "description": "A detailed dinosaur coloring page" } } },
-    "mythical": { "title": "Mythical Creatures", "description": "Legendary beings from folklore and mythology around the world.", "keywords": ["mythical", "legends", "folklore", "creatures", "mythology"], "items": { "sample_item": { "title": "Phoenix Fire Dancer", "description": "A detailed mythical creature coloring page" } } },
-    "birds": { "title": "Birds & Flight", "description": "Soar with beautiful birds from tiny hummingbirds to majestic eagles.", "keywords": ["birds", "flight", "wings", "feathers", "avian"], "items": { "sample_item": { "title": "Peacock Feather Glory", "description": "A detailed bird coloring page" } } },
-    "architecture": { "title": "Buildings & Architecture", "description": "Explore amazing buildings, castles, and architectural wonders.", "keywords": ["architecture", "buildings", "castles", "monuments", "structures"], "items": { "sample_item": { "title": "Gothic Cathedral Spires", "description": "A detailed architecture coloring page" } } },
-    "sports": { "title": "Sports & Recreation", "description": "Active sports, games, and recreational activities for all ages.", "keywords": ["sports", "games", "recreation", "athletics", "competition"], "items": { "sample_item": { "title": "Soccer Championship Match", "description": "A detailed sports coloring page" } } },
-    "memes": { "title": "Internet Memes & Pop Culture", "description": "Fun and trendy internet memes, viral content, and pop culture references.", "keywords": ["memes", "internet", "viral", "trending", "pop culture"], "items": { "sample_item": { "title": "Viral Cat Sensation", "description": "A detailed meme coloring page" } } },
-    "adult_zen": { "title": "Adult Zen & Sophistication", "description": "Complex, sophisticated designs for adult colorists seeking detailed meditation.", "keywords": ["adult", "sophisticated", "complex", "detailed", "zen"], "items": { "sample_item": { "title": "Wine Cellar Meditation", "description": "A detailed zen coloring page" } } },
-    "spicy_bold": { "title": "Bold & Spicy Designs", "description": "Edgy, bold patterns with attitude - skulls, tattoo-style, and rock themes.", "keywords": ["bold", "edgy", "skulls", "tattoo", "rock"], "items": { "sample_item": { "title": "Skull Rock Anthem", "description": "A detailed bold coloring page" } } },
-    "children_characters": { "title": "Cute Children's Characters", "description": "Beloved children's characters and friendly cartoon companions for young colorists.", "keywords": ["children", "characters", "cartoon", "friendly", "kids"], "items": { "sample_item": { "title": "Happy Teddy Bear Picnic", "description": "A detailed children's character coloring page" } } },
-    "vintage_retro": { "title": "Vintage & Retro Vibes", "description": "Nostalgic designs from past decades with classic style and charm.", "keywords": ["vintage", "retro", "classic", "nostalgic", "antique"], "items": { "sample_item": { "title": "1950s Diner Dreams", "description": "A detailed vintage coloring page" } } },
-    "gaming_tech": { "title": "Gaming & Technology", "description": "Video game characters, retro gaming, robots, and futuristic technology.", "keywords": ["gaming", "technology", "robots", "futuristic", "digital"], "items": { "sample_item": { "title": "Cyber Robot Guardian", "description": "A detailed gaming coloring page" } } },
-    "holidays": { "title": "Holidays & Celebrations", "description": "Festive designs for all holidays and special celebrations year-round.", "keywords": ["holidays", "celebrations", "festive", "seasonal", "traditions"], "items": { "sample_item": { "title": "Christmas Morning Magic", "description": "A detailed holiday coloring page" } } },
-    "music_dance": { "title": "Music & Dance", "description": "Musical instruments, dance poses, and rhythm-inspired artistic designs.", "keywords": ["music", "dance", "instruments", "rhythm", "performance"], "items": { "sample_item": { "title": "Jazz Orchestra Night", "description": "A detailed music coloring page" } } },
-    "steampunk": { "title": "Steampunk & Victorian", "description": "Intricate steampunk machinery, Victorian elegance, and clockwork mechanisms.", "keywords": ["steampunk", "victorian", "gears", "clockwork", "mechanical"], "items": { "sample_item": { "title": "Clockwork Airship Captain", "description": "A detailed steampunk coloring page" } } },
-    "tribal_ethnic": { "title": "Tribal & Cultural Patterns", "description": "Beautiful traditional patterns and designs from cultures around the world.", "keywords": ["tribal", "cultural", "traditional", "ethnic", "patterns"], "items": { "sample_item": { "title": "Aztec Sun Ceremony", "description": "A detailed tribal coloring page" } } }
+${CONTENT_CATEGORY_KEYS.map(key => categoryPromptLine(key)).join(",\n")}
   }
 }
+// --- fetchFrontPageData end ---
 
 Focus on ${seasonalTheme.prompt} themes for seasonal items.
 Examples: ${
@@ -5452,34 +5354,9 @@ Output ONLY the JSON object, no explanations.`;
 }
 
 // Load individual categories in the background
+// --- loadCategoriesInBackground start ---
 async function loadCategoriesInBackground() {
-  const categoryList = [
-    "animals",
-    "fantasy",
-    "mandalas",
-    "vehicles",
-    "nature",
-    "food",
-    "space",
-    "abstract",
-    "flowers",
-    "ocean",
-    "dinosaurs",
-    "mythical",
-    "birds",
-    "architecture",
-    "sports",
-    "memes",
-    "adult_zen",
-    "spicy_bold",
-    "children_characters",
-    "vintage_retro",
-    "gaming_tech",
-    "holidays",
-    "music_dance",
-    "steampunk",
-    "tribal_ethnic",
-  ];
+  const categoryList = [...CONTENT_CATEGORY_KEYS];
 
   debug.log("Starting parallel category loading (concurrency: 2)...");
   showToast("Loading additional categories in parallel...", "info", 2000);
@@ -5552,6 +5429,7 @@ async function loadCategoriesInBackground() {
   }
   return { loadedCount, totalCategories, failedCategories };
 }
+// --- loadCategoriesInBackground end ---
 
 // Reach the full category size using bounded batches, preserving existing pages.
 async function loadSingleCategory(categoryKey) {
@@ -5670,187 +5548,21 @@ Output ONLY the JSON object, no explanations.`;
   return loadingPromise;
 }
 
-// Get category information for generation
+// --- getCategoryInfo start ---
+// Get category information for generation (from CATEGORIES). Returns null for an unknown key.
 function getCategoryInfo(categoryKey) {
-  const categoryMap = {
-    animals: {
-      title: "Animal Kingdom",
-      description: "Discover the wonderful world of animals from cute pets to wild creatures.",
-      keywords: ["animals", "wildlife", "pets", "zoo", "creatures"],
-      specialInstructions:
-        "Include domestic pets, wild animals, farm animals, zoo animals, and marine life.",
-    },
-    fantasy: {
-      title: "Fantasy & Magic",
-      description: "Enter magical realms filled with dragons, unicorns, and mystical adventures.",
-      keywords: ["fantasy", "magic", "dragons", "unicorns", "mystical"],
-      specialInstructions:
-        "Include dragons, unicorns, fairies, wizards, magical castles, and mythical creatures.",
-    },
-    mandalas: {
-      title: "Mandala Meditation",
-      description: "Find peace and focus with intricate mandala patterns for mindful coloring.",
-      keywords: ["mandalas", "meditation", "patterns", "zen", "mindfulness"],
-      specialInstructions:
-        "Include geometric mandalas, floral mandalas, sacred geometry, and meditation patterns.",
-    },
-    vehicles: {
-      title: "Vehicles & Transportation",
-      description: "Explore cars, trucks, planes, and all kinds of amazing vehicles.",
-      keywords: ["vehicles", "cars", "trucks", "planes", "transportation"],
-      specialInstructions:
-        "Include cars, trucks, airplanes, boats, trains, motorcycles, and emergency vehicles.",
-    },
-    nature: {
-      title: "Nature & Landscapes",
-      description: "Beautiful scenes from nature including forests, mountains, and gardens.",
-      keywords: ["nature", "landscapes", "trees", "flowers", "outdoors"],
-      specialInstructions:
-        "Include forests, mountains, beaches, gardens, trees, and natural landscapes.",
-    },
-    food: {
-      title: "Delicious Food & Treats",
-      description: "Tasty treats, healthy foods, and culinary delights to color.",
-      keywords: ["food", "treats", "cooking", "desserts", "cuisine"],
-      specialInstructions:
-        "Include fruits, vegetables, desserts, cooking scenes, and international cuisine.",
-    },
-    space: {
-      title: "Space & Astronomy",
-      description: "Blast off to explore planets, stars, and cosmic adventures.",
-      keywords: ["space", "planets", "stars", "astronomy", "rockets"],
-      specialInstructions:
-        "Include planets, rockets, astronauts, space stations, and cosmic scenes.",
-    },
-    abstract: {
-      title: "Abstract Art",
-      description: "Creative abstract designs and artistic patterns for imagination.",
-      keywords: ["abstract", "art", "patterns", "creative", "artistic"],
-      specialInstructions:
-        "Include geometric patterns, abstract shapes, artistic designs, and creative compositions.",
-    },
-    flowers: {
-      title: "Beautiful Flowers",
-      description: "Gorgeous floral designs from simple blooms to elaborate bouquets.",
-      keywords: ["flowers", "floral", "gardens", "blooms", "botanical"],
-      specialInstructions:
-        "Include roses, sunflowers, daisies, bouquets, and botanical illustrations.",
-    },
-    ocean: {
-      title: "Ocean & Sea Life",
-      description: "Dive into underwater worlds filled with sea creatures and coral reefs.",
-      keywords: ["ocean", "sea", "marine", "underwater", "aquatic"],
-      specialInstructions:
-        "Include fish, dolphins, coral reefs, underwater scenes, and marine life.",
-    },
-    dinosaurs: {
-      title: "Prehistoric Dinosaurs",
-      description: "Travel back in time to the age of mighty dinosaurs and ancient creatures.",
-      keywords: ["dinosaurs", "prehistoric", "fossils", "ancient", "paleontology"],
-      specialInstructions:
-        "Include T-Rex, Triceratops, Stegosaurus, and various dinosaur species in prehistoric settings.",
-    },
-    mythical: {
-      title: "Mythical Creatures",
-      description: "Legendary beings from folklore and mythology around the world.",
-      keywords: ["mythical", "legends", "folklore", "creatures", "mythology"],
-      specialInstructions:
-        "Include griffins, phoenixes, centaurs, and creatures from various mythologies.",
-    },
-    birds: {
-      title: "Birds & Flight",
-      description: "Soar with beautiful birds from tiny hummingbirds to majestic eagles.",
-      keywords: ["birds", "flight", "wings", "feathers", "avian"],
-      specialInstructions: "Include eagles, hummingbirds, owls, peacocks, and birds in flight.",
-    },
-    architecture: {
-      title: "Buildings & Architecture",
-      description: "Explore amazing buildings, castles, and architectural wonders.",
-      keywords: ["architecture", "buildings", "castles", "monuments", "structures"],
-      specialInstructions:
-        "Include castles, cathedrals, modern buildings, and architectural landmarks.",
-    },
-    sports: {
-      title: "Sports & Recreation",
-      description: "Active sports, games, and recreational activities for all ages.",
-      keywords: ["sports", "games", "recreation", "athletics", "competition"],
-      specialInstructions:
-        "Include soccer, basketball, swimming, and various recreational activities.",
-    },
-    memes: {
-      title: "Internet Memes & Pop Culture",
-      description: "Fun and trendy internet memes, viral content, and pop culture references.",
-      keywords: ["memes", "internet", "viral", "trending", "pop culture"],
-      specialInstructions:
-        "Include popular meme formats, viral animals, and internet culture references suitable for coloring.",
-    },
-    adult_zen: {
-      title: "Adult Zen & Sophistication",
-      description:
-        "Complex, sophisticated designs for adult colorists seeking detailed meditation.",
-      keywords: ["adult", "sophisticated", "complex", "detailed", "zen"],
-      specialInstructions:
-        "Include intricate patterns, wine themes, coffee art, and sophisticated motifs.",
-    },
-    spicy_bold: {
-      title: "Bold & Spicy Designs",
-      description: "Edgy, bold patterns with attitude - skulls, tattoo-style, and rock themes.",
-      keywords: ["bold", "edgy", "skulls", "tattoo", "rock"],
-      specialInstructions:
-        "Include skull art, tattoo designs, rock band themes, and edgy patterns.",
-    },
-    children_characters: {
-      title: "Cute Children's Characters",
-      description:
-        "Beloved children's characters and friendly cartoon companions for young colorists.",
-      keywords: ["children", "characters", "cartoon", "friendly", "kids"],
-      specialInstructions:
-        "Include popular children's cartoon characters, fairy tale characters, and kid-friendly mascots.",
-    },
-    vintage_retro: {
-      title: "Vintage & Retro Vibes",
-      description: "Nostalgic designs from past decades with classic style and charm.",
-      keywords: ["vintage", "retro", "classic", "nostalgic", "antique"],
-      specialInstructions:
-        "Include 1950s diner themes, vintage cars, retro patterns, and classic designs.",
-    },
-    gaming_tech: {
-      title: "Gaming & Technology",
-      description: "Video game characters, retro gaming, robots, and futuristic technology.",
-      keywords: ["gaming", "technology", "robots", "futuristic", "digital"],
-      specialInstructions: "Include game controllers, pixel art, robots, and sci-fi technology.",
-    },
-    holidays: {
-      title: "Holidays & Celebrations",
-      description: "Festive designs for all holidays and special celebrations year-round.",
-      keywords: ["holidays", "celebrations", "festive", "seasonal", "traditions"],
-      specialInstructions:
-        "Include Christmas, Halloween, Easter, birthdays, and cultural holidays.",
-    },
-    music_dance: {
-      title: "Music & Dance",
-      description: "Musical instruments, dance poses, and rhythm-inspired artistic designs.",
-      keywords: ["music", "dance", "instruments", "rhythm", "performance"],
-      specialInstructions: "Include guitars, pianos, dancers, music notes, and concert scenes.",
-    },
-    steampunk: {
-      title: "Steampunk & Victorian",
-      description: "Intricate steampunk machinery, Victorian elegance, and clockwork mechanisms.",
-      keywords: ["steampunk", "victorian", "gears", "clockwork", "mechanical"],
-      specialInstructions:
-        "Include gears, steam machines, Victorian ladies, and clockwork animals.",
-    },
-    tribal_ethnic: {
-      title: "Tribal & Cultural Patterns",
-      description: "Beautiful traditional patterns and designs from cultures around the world.",
-      keywords: ["tribal", "cultural", "traditional", "ethnic", "patterns"],
-      specialInstructions:
-        "Include tribal masks, cultural symbols, traditional patterns, and ethnic art.",
-    },
+  const category = CATEGORIES.find(entry => entry.key === categoryKey && !entry.pseudo);
+  if (!category) {
+    return null;
+  }
+  return {
+    title: category.title,
+    description: category.description,
+    keywords: category.keywords,
+    specialInstructions: category.instructions,
   };
-
-  return categoryMap[categoryKey] || null;
 }
+// --- getCategoryInfo end ---
 
 // --- Multi-provider AI configuration loaded from src/modules/aiProviders.js ---
 
@@ -6928,6 +6640,9 @@ function loadCachedImageUrls() {
 document.addEventListener("DOMContentLoaded", async () => {
   try {
     debug.log("Initializing ColorVerse app...");
+
+    // Shared modules (styles, categories) from the inline module in index.html.
+    await loadSharedModules();
 
     // Initialize i18n BEFORE any rendering so window.t() resolves keys
     // instead of returning the raw key string. Without this, renderHomepage

@@ -1527,6 +1527,16 @@
          runs before the deferred DOMContentLoaded handler in app.js. -->
     <script type="module" src="src/services/searchManager.js"></script>
     <script src="src/app.js"></script>
+    <!-- Shared modules for the classic app.js: the style list and the category list
+         (DATA-PLAN decisions 2 and 3). Module scripts run before DOMContentLoaded,
+         which is when app.js reads window.CV_STYLES and window.CV_CATEGORIES. -->
+    <script type="module">
+        import { COLORING_STYLES } from "./src/shared/prompts.js";
+        import { CATEGORIES } from "./src/shared/categories.js";
+        window.CV_STYLES = COLORING_STYLES;
+        window.CV_CATEGORIES = CATEGORIES;
+        window.cvModulesReady = Promise.resolve();
+    </script>
 
     <!-- Theme Switcher, Language Switcher and Refresh Script -->
     <script>

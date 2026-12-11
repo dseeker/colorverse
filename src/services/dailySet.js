@@ -11,39 +11,18 @@
  */
 import { resolveSlot, styleDisplayName } from "../shared/fallback.js";
 import * as view from "../shared/archive-view.js";
+import { CATEGORIES } from "../shared/categories.js";
+import { validateCatalog, validateManifest } from "../shared/schema.js";
 
 // In-memory caches for the page session: one manifest per day, one index per month.
 const dayCache = new Map();
 const indexCache = new Map();
 
-// Site category key -> bake group key. Categories with no entry (memes,
-// spicy_bold) pick a subject from every baked group.
-export const CATEGORY_GROUPS = {
-  animals: "animals_pets",
-  birds: "animals_pets",
-  ocean: "animals_pets",
-  fantasy: "fantasy_unicorns",
-  mythical: "fantasy_unicorns",
-  dinosaurs: "dinosaurs",
-  mandalas: "mandalas_patterns",
-  abstract: "mandalas_patterns",
-  adult_zen: "mandalas_patterns",
-  tribal_ethnic: "mandalas_patterns",
-  nature: "nature_flowers",
-  flowers: "nature_flowers",
-  vehicles: "vehicles_machines",
-  steampunk: "vehicles_machines",
-  space: "space_tech",
-  gaming_tech: "space_tech",
-  food: "food_treats",
-  architecture: "places_architecture",
-  vintage_retro: "places_architecture",
-  sports: "sports_music",
-  music_dance: "sports_music",
-  children_characters: "kids_preschool",
-  holidays: "holidays_seasons",
-  seasonal: "seasonal",
-};
+// Site category key -> bake group key, derived from src/shared/categories.js.
+// Categories with no group (memes, spicy_bold) are absent and pick a subject from every baked group.
+export const CATEGORY_GROUPS = Object.fromEntries(
+  CATEGORIES.filter(category => category.group).map(category => [category.key, category.group])
+);
 
 // --- utcToday start ---
 export function utcToday(now = new Date()) {
@@ -64,19 +43,44 @@ async function fetchJson(url) {
 }
 // --- fetchJson end ---
 
+// --- warnOnce start ---
+const warned = new Set();
+function warnOnce(message) {
+  if (!warned.has(message)) {
+    warned.add(message);
+    console.warn(message);
+  }
+}
+// --- warnOnce end ---
+
 // --- loadDay start ---
 // manifest.json is fetched once per day and kept in memory. The catalog is optional.
+// A manifest that fails validation (or has an unknown schemaVersion) makes the day
+// unavailable (error with status 0, so the fallback runs); a catalog that fails
+// validation is dropped and the manifest still loads.
 export function loadDay(date) {
   if (!dayCache.has(date)) {
     const promise = Promise.all([
       fetchJson(view.manifestUrl(date)),
       fetchJson(view.catalogUrl(date)).catch(() => null),
-    ]).then(([manifest, catalog]) => ({
-      date,
-      base: view.archiveBase(date),
-      manifest,
-      catalog,
-    }));
+    ]).then(([manifest, rawCatalog]) => {
+      const manifestCheck = validateManifest(manifest);
+      if (!manifestCheck.ok) {
+        warnOnce(`[archive] ${date} manifest rejected: ${manifestCheck.errors[0]}`);
+        const err = new Error(`${date} manifest invalid: ${manifestCheck.errors[0]}`);
+        err.status = 0;
+        throw err;
+      }
+      let catalog = rawCatalog;
+      if (catalog !== null) {
+        const catalogCheck = validateCatalog(catalog);
+        if (!catalogCheck.ok) {
+          warnOnce(`[archive] ${date} catalog rejected: ${catalogCheck.errors[0]}`);
+          catalog = null;
+        }
+      }
+      return { date, base: view.archiveBase(date), manifest, catalog };
+    });
     promise.catch(() => dayCache.delete(date));
     dayCache.set(date, promise);
   }
@@ -261,6 +265,8 @@ export function archiveCategoryItems(manifest, categoryKey, catalog = null) {
     groupKey,
     subjectId,
     title: itemTitle(catalog, groupKey, subjectId),
+    description: itemDescription(catalog, groupKey, subjectId),
+    keywords: itemKeywords(catalog, groupKey, subjectId),
   }));
 }
 // --- archiveCategoryItems end ---
@@ -277,6 +283,32 @@ export function itemTitle(catalog, groupKey, subjectId) {
   return view.titleFromSubjectId(subjectId);
 }
 // --- itemTitle end ---
+
+// --- itemDescription start ---
+// The model's description when the bake produced one (source "model"), otherwise null.
+export function itemDescription(catalog, groupKey, subjectId) {
+  const entry = catalog?.groups?.[groupKey]?.[subjectId];
+  if (
+    entry?.source === "model" &&
+    typeof entry.description === "string" &&
+    entry.description.trim()
+  ) {
+    return entry.description.trim();
+  }
+  return null;
+}
+// --- itemDescription end ---
+
+// --- itemKeywords start ---
+// The model's keywords (source "model"), otherwise [].
+export function itemKeywords(catalog, groupKey, subjectId) {
+  const entry = catalog?.groups?.[groupKey]?.[subjectId];
+  if (entry?.source === "model" && Array.isArray(entry.keywords)) {
+    return entry.keywords.filter(word => typeof word === "string" && word.trim());
+  }
+  return [];
+}
+// --- itemKeywords end ---
 
 // --- cardStyleOptions start ---
 // Options of the per-card style select: the free styles baked for this subject

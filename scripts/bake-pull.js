@@ -13,6 +13,7 @@ import path from "node:path";
 import sharp from "sharp";
 import { planDay, CONFIG_VERSION, IMAGE_SIZE } from "../src/shared/bake-config.js";
 import { orderSlots, slotKey } from "../src/shared/bake-core.js";
+import { SCHEMA_VERSION, validateCatalog, validateManifest } from "../src/shared/schema.js";
 
 export const DEFAULT_BASE = "https://colorverse-image-proxy.daniel-bca.workers.dev";
 const PULL_CONCURRENCY = 8;
@@ -59,6 +60,7 @@ export function buildManifest(state, day) {
     };
   });
   return {
+    schemaVersion: SCHEMA_VERSION,
     date: day,
     configVersion: CONFIG_VERSION,
     complete: Boolean(state.complete),
@@ -67,6 +69,21 @@ export function buildManifest(state, day) {
   };
 }
 // --- buildManifest end ---
+
+// --- buildCatalog start ---
+// description and keywords of every entry are passed through unchanged.
+export function buildCatalog(state, day) {
+  return { schemaVersion: SCHEMA_VERSION, date: day, groups: state.catalog ?? {} };
+}
+// --- buildCatalog end ---
+
+// --- assertValid start ---
+export function assertValid(name, check) {
+  if (!check.ok) {
+    throw new Error(`${name} is invalid, nothing written: ${check.errors.slice(0, 5).join("; ")}`);
+  }
+}
+// --- assertValid end ---
 
 // --- fetchOrThrow start ---
 export async function fetchOrThrow(fetchImpl, url) {
@@ -99,6 +116,10 @@ export async function pullImage(fetchImpl, base, day, row, outDir) {
 export async function pullDay({ base = DEFAULT_BASE, day, outDir, fetchImpl = fetch }) {
   const state = await (await fetchOrThrow(fetchImpl, `${base}/bake/status?day=${day}`)).json();
   const manifest = buildManifest(state, day);
+  const catalog = buildCatalog(state, day);
+  // Validate before any file is written, images included.
+  assertValid("manifest.json", validateManifest(manifest));
+  assertValid("catalog.json", validateCatalog(catalog));
   const ready = manifest.slots.filter(row => row.status === "ok");
   for (let i = 0; i < ready.length; i += PULL_CONCURRENCY) {
     await Promise.all(
@@ -106,12 +127,11 @@ export async function pullDay({ base = DEFAULT_BASE, day, outDir, fetchImpl = fe
     );
   }
   manifest.counts = countStatuses(manifest.slots);
+  // Rows can change status while images are pulled (missing-stage); check again before writing.
+  assertValid("manifest.json", validateManifest(manifest));
   await fs.mkdir(outDir, { recursive: true });
   await fs.writeFile(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2));
-  await fs.writeFile(
-    path.join(outDir, "catalog.json"),
-    JSON.stringify({ date: day, groups: state.catalog ?? {} }, null, 2)
-  );
+  await fs.writeFile(path.join(outDir, "catalog.json"), JSON.stringify(catalog, null, 2));
   return { date: day, outDir, complete: manifest.complete, counts: manifest.counts };
 }
 // --- pullDay end ---
