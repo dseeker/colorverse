@@ -10,8 +10,14 @@ import {
   parseCatalogBatch,
   textBatches,
   canSpendText,
+  LINE_ART_RULE,
+  IMAGE_PROMPT_SUFFIX,
+  IMAGE_PROMPT_MAX_CHARS,
+  SUBJECT_KIND_RULES,
+  subjectKindFor,
+  subjectGuidanceFor,
 } from "../../src/shared/bake-core.js";
-import { planDay, GROUPS, SEASONAL_GROUP } from "../../src/shared/bake-config.js";
+import { planDay, allStyleKeysFor, GROUPS, SEASONAL_GROUP } from "../../src/shared/bake-config.js";
 
 describe("createBudget (V10 guard)", () => {
   it("refuses an image that would cross the 9,500 line", () => {
@@ -69,17 +75,138 @@ describe("subjects and prompts", () => {
   it("image prompt is style-free for classic and carries only the style prompt otherwise", () => {
     const classic = imagePromptFor({ group: "animals_pets", subjectId: "cat", style: "" });
     expect(classic).toBe(
-      "coloring page of a cat sitting with a curled tail, black and white line art, no color, no shading, no grayscale, pure outlines only"
+      `coloring page of a cat sitting with a curled tail, ${LINE_ART_RULE}, ${IMAGE_PROMPT_SUFFIX}`
     );
     const kawaii = imagePromptFor({ group: "animals_pets", subjectId: "cat", style: "kawaii" });
     expect(kawaii).toBe(
-      `${COLORING_STYLES.kawaii.prompt}, coloring page of a cat sitting with a curled tail, black and white line art, no color, no shading, no grayscale, pure outlines only`
+      `${COLORING_STYLES.kawaii.prompt}, coloring page of a cat sitting with a curled tail, ${LINE_ART_RULE}, ${IMAGE_PROMPT_SUFFIX}`
     );
   });
 
   it("image prompt never contains LLM text (only stable subject prompts)", () => {
     const prompt = imagePromptFor({ group: "dinosaurs", subjectId: "trex", style: "geometric" });
     expect(prompt).toContain("a T-rex standing tall");
+  });
+});
+
+const ALL_GROUPS = [...GROUPS, SEASONAL_GROUP];
+// --- everyEligiblePrompt start ---
+function everyEligiblePrompt() {
+  const out: { key: string; prompt: string }[] = [];
+  for (const group of ALL_GROUPS) {
+    for (const subject of group.subjects) {
+      for (const style of ["", ...allStyleKeysFor(group)]) {
+        const slot = { group: group.key, subjectId: subject.id, style };
+        out.push({ key: slotKey(slot), prompt: imagePromptFor(slot) });
+      }
+    }
+  }
+  return out;
+}
+// --- everyEligiblePrompt end ---
+
+describe("image prompt rules (shared suffix and subject kinds)", () => {
+  const all = everyEligiblePrompt();
+
+  it("the shared suffix asks for closed outlines, white background and no border, text or marks", () => {
+    for (const phrase of [
+      "complete closed outlines",
+      "every part fully drawn",
+      "white background",
+      "no border",
+      "no captions",
+      "no text labels",
+      "no watermark",
+      "no signature",
+    ]) {
+      expect(IMAGE_PROMPT_SUFFIX).toContain(phrase);
+    }
+  });
+
+  it("every subject in every eligible style ends with the line-art rule and the shared suffix", () => {
+    expect(all.length).toBeGreaterThan(100);
+    for (const { prompt } of all) {
+      expect(prompt.endsWith(`${LINE_ART_RULE}, ${IMAGE_PROMPT_SUFFIX}`)).toBe(true);
+    }
+  });
+
+  it("every planned slot prompt carries the shared suffix", () => {
+    for (const slot of planDay("2027-01-01")) {
+      expect(imagePromptFor(slot)).toContain(IMAGE_PROMPT_SUFFIX);
+    }
+  });
+
+  it(`every prompt stays under ${IMAGE_PROMPT_MAX_CHARS} characters`, () => {
+    expect(IMAGE_PROMPT_MAX_CHARS).toBe(600);
+    const over = all.filter(p => p.prompt.length >= IMAGE_PROMPT_MAX_CHARS).map(p => p.key);
+    expect(over).toEqual([]);
+  });
+
+  it("the mermaid gets the figure rule (face, hair and limbs fully drawn)", () => {
+    const prompt = imagePromptFor({ group: "fantasy_unicorns", subjectId: "mermaid", style: "" });
+    expect(prompt).toContain(SUBJECT_KIND_RULES.figure);
+    expect(prompt).toMatch(/face/);
+    expect(prompt).toMatch(/hair/);
+    expect(prompt).toMatch(/arms and hands fully drawn/);
+  });
+
+  it("the sun mandala gets concentric rings and symmetry", () => {
+    const prompt = imagePromptFor({
+      group: "mandalas_patterns",
+      subjectId: "sun-mandala",
+      style: "geometric",
+    });
+    expect(prompt).toContain(SUBJECT_KIND_RULES.mandala);
+    expect(prompt).toMatch(/concentric rings/);
+    expect(prompt).toMatch(/symmetrical/);
+  });
+
+  it("every mandala id gets the mandala rule without a kind field", () => {
+    for (const group of ALL_GROUPS) {
+      for (const subject of group.subjects.filter(s => s.id.includes("mandala"))) {
+        expect(subjectKindFor(subject)).toBe("mandala");
+      }
+    }
+    expect(subjectKindFor({ id: "moon-mandala", prompt: "x" })).toBe("mandala");
+  });
+
+  it("the zen garden gets raked sand, no water, no plants", () => {
+    const prompt = imagePromptFor({
+      group: "mandalas_patterns",
+      subjectId: "zen-garden",
+      style: "",
+    });
+    expect(prompt).toContain("raked sand, no water, no plants");
+  });
+
+  it("subjects with no kind get no extra guidance", () => {
+    expect(subjectGuidanceFor({ id: "cat", prompt: "a cat" })).toBe("");
+  });
+
+  it("appends an optional detail after the kind rule", () => {
+    expect(subjectGuidanceFor({ id: "x", prompt: "x", kind: "figure", detail: "waving" })).toBe(
+      `${SUBJECT_KIND_RULES.figure}, waving`
+    );
+    expect(subjectGuidanceFor({ id: "x", prompt: "x", detail: "waving" })).toBe("waving");
+  });
+
+  it("every kind used in bake-config is a known rule", () => {
+    for (const group of ALL_GROUPS) {
+      for (const subject of group.subjects) {
+        expect(() => subjectGuidanceFor(subject)).not.toThrow();
+      }
+    }
+    expect(() => subjectGuidanceFor({ id: "x", prompt: "x", kind: "nope" })).toThrow(
+      /unknown subject kind/
+    );
+  });
+
+  it("no subject prompt names a colour (line art only)", () => {
+    for (const group of ALL_GROUPS) {
+      for (const subject of group.subjects) {
+        expect(subject.prompt).not.toMatch(/\b(red|blue|green|yellow|orange|purple|pink)\b/i);
+      }
+    }
   });
 });
 

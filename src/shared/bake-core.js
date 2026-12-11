@@ -106,7 +106,7 @@ export const LINE_ART_RULE =
  * kids subjects that ARE a letter or number still render it.
  */
 export const IMAGE_PROMPT_SUFFIX =
-  "complete closed outlines, every part fully drawn, plain white background, no border, no frame, no captions, no text labels, no watermark, no signature";
+  "complete closed outlines, every part fully drawn, white background, no border, no captions, no text labels, no watermark, no signature";
 
 /**
  * Practical ceiling for one baked image prompt (characters). Every subject in
@@ -121,8 +121,8 @@ export const IMAGE_PROMPT_MAX_CHARS = 600;
  * subject is appended after the kind rule for one-off guidance.
  */
 export const SUBJECT_KIND_RULES = {
-  figure: "whole figure fully drawn, complete face, hair, arms, hands and body outlines",
-  mandala: "symmetrical circular mandala, concentric rings of repeating motifs around the center",
+  figure: "whole figure with face, hair, arms and hands fully drawn",
+  mandala: "radially symmetrical, concentric rings of repeating motifs around the center",
   "sand-garden": "raked sand, no water, no plants",
 };
 

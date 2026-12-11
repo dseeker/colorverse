@@ -9,7 +9,7 @@
  * remaining neurons spent on flux-2-klein-4b images at 512x512.
  */
 
-export const CONFIG_VERSION = "v4";
+export const CONFIG_VERSION = "v5";
 
 export const POOL_NEURONS_PER_DAY = 10000;
 export const RESERVE_FRACTION = 0.05;
@@ -72,8 +72,7 @@ export const GROUPS = [
       { id: "castle", prompt: "a fairytale castle on a hill" },
       {
         id: "mermaid",
-        prompt:
-          "a mermaid with a smiling face and long flowing hair sitting on a rock, her scaled tail curled",
+        prompt: "a mermaid with a smiling face and long flowing hair sitting on a rock",
         kind: "figure",
       },
       {
@@ -108,7 +107,7 @@ export const GROUPS = [
       { id: "lotus-mandala", prompt: "a lotus flower mandala" },
       {
         id: "sun-mandala",
-        prompt: "a round sun mandala, a sun disc at the center ringed by pointed rays and petals",
+        prompt: "a sun mandala, a sun disc at the center ringed by pointed rays and petals",
       },
       { id: "tribal-pattern", prompt: "a tribal pattern with bold shapes" },
       { id: "paisley", prompt: "paisley shapes arranged in a circle" },

@@ -65,6 +65,8 @@ jobs:
 
       - name: Sync missing month files from the live project (cache miss)
         if: steps.day.outputs.skip == 'false'
+        # First publish of a month has no live project yet; the pull below still runs.
+        continue-on-error: true
         run: node scripts/archive.js sync --dir "archive/${{ steps.day.outputs.month }}" --base "https://colorverse-archive-${{ steps.day.outputs.month }}.pages.dev"
 
       - name: Pull the day from the Worker

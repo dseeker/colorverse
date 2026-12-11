@@ -400,6 +400,9 @@ const COLORING_STYLES = {
 };
 
 // Global state for current coloring style
+// Selector value for Mixed: every item gets its own style (see styleForItem).
+const MIXED_STYLE = "mixed";
+
 // --- resolveStyleKey start ---
 // Aliases (children_friendly) map to their target, and paid-only styles fall
 // back to the default Mixed choice, so saved values and shared links still work.
@@ -411,11 +414,11 @@ function resolveStyleKey(key) {
   if (style.alias) {
     return style.alias;
   }
-  return style.paid ? "" : key;
+  return style.paid ? MIXED_STYLE : key;
 }
 // --- resolveStyleKey end ---
 
-let currentColoringStyle = "";
+let currentColoringStyle = MIXED_STYLE;
 
 // Theme and seasonal content configuration
 const THEMES = {
@@ -521,6 +524,7 @@ const CATEGORY_ICONS = {
 };
 
 // --- Style Management Functions ---
+// --- changeColoringStyle start ---
 function changeColoringStyle(rawStyle) {
   const newStyle = resolveStyleKey(rawStyle);
   if (DEBUG_MODE) {
@@ -550,9 +554,12 @@ function changeColoringStyle(rawStyle) {
 
   // Clear image URL cache since style affects all URLs
   imageUrlCache.clear();
+  // A global change replaces every per-card pick
+  cardStyleOverrides.clear();
 
   // Show toast notification about style change
-  const styleName = COLORING_STYLES[newStyle]?.name || "Classic Style";
+  const styleName =
+    newStyle === MIXED_STYLE ? "Mixed" : COLORING_STYLES[newStyle]?.name || "Classic Style";
   showToast(`Switched to ${styleName}`, "success", 2000);
 
   // Reflect the style in the URL hash so share links reproduce the same
@@ -566,6 +573,7 @@ function changeColoringStyle(rawStyle) {
   // need to be re-fetched from the worker on a style change.
   reloadAllImages();
 }
+// --- changeColoringStyle end ---
 
 // --- Item URL format: #item/<styleKey>/<categoryKey>/<itemKey>?<params> ---
 // The style is a path segment (always present, even "classic") so share
@@ -575,6 +583,7 @@ function changeColoringStyle(rawStyle) {
 // Parse the style/category/item from the current hash.
 // Returns { styleKey, categoryKey, itemKey } or null.
 // Handles both new (3-segment) and legacy (2-segment + ?style=) formats.
+// --- parseItemHash start ---
 function parseItemHash(hash) {
   if (!hash || !hash.startsWith("#item/")) {
     return null;
@@ -587,6 +596,7 @@ function parseItemHash(hash) {
   if (segments.length === 3) {
     // New format: #item/<style>/<cat>/<item>
     [styleKey, categoryKey, itemKey] = segments;
+    styleKey = resolveStyleKey(styleKey);
   } else if (segments.length === 2) {
     // Legacy format: #item/<cat>/<item>?style=<style>
     categoryKey = segments[0];
@@ -602,6 +612,7 @@ function parseItemHash(hash) {
   }
   return { styleKey: styleKey || "classic", categoryKey, itemKey };
 }
+// --- parseItemHash end ---
 
 // Build a canonical #item/ URL in the new 3-segment format.
 // Preserves existing snapshot params (t/d/cat) if params not provided.
@@ -717,6 +728,7 @@ function readItemSnapshotFromHash() {
   return { title: t, description: d, categoryTitle: cat };
 }
 
+// --- reloadAllImages start ---
 function reloadAllImages() {
   // Find all images with data-src (lazy loaded images)
   const lazyImages = document.querySelectorAll("img[data-src]");
@@ -724,8 +736,21 @@ function reloadAllImages() {
     debug.log(`Found ${lazyImages.length} lazy images to reset`);
   }
   lazyImages.forEach(img => {
+    // Archive cards: the global style is every card's starting style again
+    if (img.dataset.archiveItem) {
+      const info = archiveCardInfo(img.dataset.archiveCategory, img.dataset.archiveItem);
+      const select = (img.closest("a.category-card") ?? mainContent)?.querySelector(
+        "select[data-archive-style-select]"
+      );
+      if (info?.url) {
+        applyArchiveCardImage(img, info, false);
+        if (select) {
+          select.value = info.selected;
+        }
+      }
+    }
     // Get the original prompt from the image's dataset
-    const prompt = img.dataset.prompt;
+    const prompt = img.dataset.archiveItem ? null : img.dataset.prompt;
     if (prompt) {
       // Generate new URL with current style
       const newDataSrc = getImageUrl(prompt, {
@@ -813,6 +838,7 @@ function reloadAllImages() {
     debug.log(`Reloading ${lazyImages.length + loadedImages.length} images with new style`);
   }
 }
+// --- reloadAllImages end ---
 
 // --- Toast Notification System ---
 function showToast(message, type = "info", duration = 3000) {
@@ -1436,7 +1462,279 @@ let currentSeason = getCurrentSeason();
 let featuredCategories = []; // Will store our featured categories
 const imageUrlCache = new LRUCache(MAX_CACHE_SIZE); // LRU Cache for image URLs (max 100 entries)
 
+// --- Archive image source ---
+// Shown for a paid-only style: a lock, no request, nothing charged.
+const LOCKED_IMAGE_URL =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="100%" height="100%" fill="#f3f4f6"/><text x="50%" y="50%" font-size="16" text-anchor="middle" fill="#6b7280" font-family="sans-serif">Paid style</text></svg>'
+  );
+
+// The monthly archive supplies baked images. app.js is a classic script, so the
+// module is loaded with a dynamic import. archiveMod/archiveDays stay null when
+// the archive is unreachable and getImageUrl then keeps the Worker /image path.
+let archiveMod = null;
+let archiveDays = null;
+
+// --- loadArchiveSource start ---
+async function loadArchiveSource() {
+  try {
+    archiveMod = await import("./services/dailySet.js?v=3");
+  } catch (err) {
+    console.warn("[archive] module not loaded, using the Worker image path:", err);
+    return;
+  }
+  const day = await Promise.race([
+    archiveMod.loadArchiveDay(),
+    new Promise(resolve => setTimeout(() => resolve(null), 2500)),
+  ]);
+  if (!day) {
+    return;
+  }
+  archiveDays = [day];
+  imageUrlCache.clear();
+  // Earlier days feed the L3 rung; they arrive in the background.
+  archiveMod.loadHistory(day.date).then(history => {
+    archiveDays = [day, ...history];
+  });
+}
+// --- loadArchiveSource end ---
+
+// --- findItemIdentity start ---
+// Which site item an image belongs to. Image calls pass the item description, and
+// most also pass the item key (a category key for category thumbnails).
+let itemIndexSource = null;
+let itemIndex = null;
+function findItemIdentity(prompt, params) {
+  if (itemIndexSource !== siteData) {
+    itemIndexSource = siteData;
+    itemIndex = new Map();
+    const add = (categoryKey, items) => {
+      for (const [itemKey, item] of Object.entries(items || {})) {
+        if (item?.description && !itemIndex.has(item.description)) {
+          itemIndex.set(item.description, { categoryKey, itemKey });
+        }
+      }
+    };
+    for (const [categoryKey, category] of Object.entries(siteData?.categories || {})) {
+      add(categoryKey, category.items);
+    }
+    add("seasonal", siteData?.seasonal_gallery?.items);
+  }
+  const byPrompt = itemIndex.get(prompt);
+  if (byPrompt) {
+    return byPrompt;
+  }
+  if (params.itemKey) {
+    const isCategory = !!siteData?.categories?.[params.itemKey];
+    return { categoryKey: isCategory ? params.itemKey : "", itemKey: params.itemKey };
+  }
+  return null;
+}
+// --- findItemIdentity end ---
+
+// --- styleForItem start ---
+// The style one item uses. A specific selector choice applies to every item.
+// Mixed picks per item from hash(day + item key): from the archive's baked
+// styles when it answered, otherwise from the free styles of COLORING_STYLES.
+function styleForItem(identity, prompt) {
+  if (currentColoringStyle !== MIXED_STYLE) {
+    return currentColoringStyle;
+  }
+  const itemKey = identity?.itemKey || prompt;
+  if (archiveMod && archiveDays) {
+    return archiveMod.resolveItemImage({
+      days: archiveDays,
+      categoryKey: identity?.categoryKey || "",
+      itemKey,
+      selection: MIXED_STYLE,
+    }).style;
+  }
+  const free = Object.keys(COLORING_STYLES)
+    .filter(key => key && !COLORING_STYLES[key].alias && !COLORING_STYLES[key].paid)
+    .sort();
+  const today = new Date().toISOString().slice(0, 10);
+  return free[stringToHash(`${today}|${itemKey}`) % free.length];
+}
+// --- styleForItem end ---
+
+// --- archiveImageUrl start ---
+// Baked image for an item (L1 to L5 through resolveSlot), or null to use the Worker.
+function archiveImageUrl(identity, style) {
+  if (!archiveMod || !archiveDays || !identity) {
+    return null;
+  }
+  return archiveMod.resolveItemImage({
+    days: archiveDays,
+    categoryKey: identity.categoryKey,
+    itemKey: identity.itemKey,
+    selection: style,
+  });
+}
+// --- archiveImageUrl end ---
+
+// --- Archive items and per-card style ---
+// Per-card style picks, "<categoryKey>/<itemKey>" -> style key. A pick overrides the
+// global selector until the global selector changes (see changeColoringStyle).
+const cardStyleOverrides = new Map();
+
+// --- archiveLive start ---
+function archiveLive() {
+  return !!(archiveMod && archiveDays);
+}
+// --- archiveLive end ---
+
+// --- archiveCategory start ---
+// Archive mode: the category's items are the baked subjects of its group, keyed by
+// subjectId and titled from it. Returns null for a category that has no group or no
+// baked subject (hidden). Name and description stay those of the catalog.
+function archiveCategory(categoryKey, category) {
+  if (!archiveLive() || !category) {
+    return category;
+  }
+  const rows = archiveMod.archiveCategoryItems(archiveDays[0].manifest, categoryKey);
+  if (rows.length === 0) {
+    return null;
+  }
+  const items = {};
+  for (const row of rows) {
+    items[row.subjectId] = {
+      title: row.title,
+      description: `${row.title} coloring page`,
+      archive: { groupKey: row.groupKey, subjectId: row.subjectId },
+    };
+  }
+  return { ...category, items, archive: true };
+}
+// --- archiveCategory end ---
+
+// --- archiveSiteData start ---
+// The site data as the home and category lists show it: archive categories only.
+function archiveSiteData(data) {
+  if (!archiveLive() || !data?.categories) {
+    return data;
+  }
+  const categories = {};
+  for (const [key, category] of Object.entries(data.categories)) {
+    const view = archiveCategory(key, category);
+    if (view) {
+      categories[key] = view;
+    }
+  }
+  return { ...data, categories };
+}
+// --- archiveSiteData end ---
+
+// --- archiveCardInfo start ---
+// Style, options and image URL of one archive card (null when the archive is down).
+function archiveCardInfo(categoryKey, itemKey) {
+  const groupKey = archiveLive() ? archiveMod.CATEGORY_GROUPS[categoryKey] : null;
+  if (!groupKey) {
+    return null;
+  }
+  return archiveMod.resolveCardImage({
+    days: archiveDays,
+    groupKey,
+    subjectId: itemKey,
+    selection: currentColoringStyle,
+    override: cardStyleOverrides.get(`${categoryKey}/${itemKey}`),
+  });
+}
+// --- archiveCardInfo end ---
+
+// --- archiveStyleSelectHtml start ---
+// The small style select under a card or item title. 44 px tall, never wider than its card.
+function archiveStyleSelectHtml(categoryKey, itemKey, info, title) {
+  const options = info.options
+    .map(
+      option =>
+        `<option value="${escapeHtml(option.value)}"${option.value === info.selected ? " selected" : ""}>${escapeHtml(option.label)}</option>`
+    )
+    .join("");
+  return `<select data-archive-style-select data-category="${escapeHtml(categoryKey)}" data-item="${escapeHtml(itemKey)}"
+                  aria-label="Style for ${escapeHtml(title)}"
+                  class="card-style-select mt-2 block w-full max-w-full text-sm rounded border border-gray-300 bg-white text-gray-800 px-2"
+                  style="min-height:44px;width:100%;max-width:100%;box-sizing:border-box">${options}</select>`;
+}
+// --- archiveStyleSelectHtml end ---
+
+// --- applyArchiveCardImage start ---
+// Point one image at the card's current style. `direct` loads it now (a per-card
+// pick); otherwise only data-src changes and the lazy loader fetches it.
+function applyArchiveCardImage(img, info, direct) {
+  if (!img || !info?.url) {
+    return;
+  }
+  img.setAttribute("data-src", info.url);
+  img.title = info.tag || "";
+  if (!direct) {
+    return;
+  }
+  if (window.imageLoadQueue) {
+    window.imageLoadQueue.queue = window.imageLoadQueue.queue.filter(
+      entry => entry.imageElement !== img
+    );
+  }
+  img.classList.remove("error");
+  img.src = info.url;
+  const indicator = img.parentNode?.querySelector(".image-loading-indicator");
+  if (indicator) {
+    indicator.style.display = "none";
+  }
+}
+// --- applyArchiveCardImage end ---
+
+// --- onArchiveCardStyleChange start ---
+// A card's select changed: remember the pick and swap only that card's image.
+function onArchiveCardStyleChange(select) {
+  const { category, item } = select.dataset;
+  cardStyleOverrides.set(`${category}/${item}`, select.value);
+  const info = archiveCardInfo(category, item);
+  if (!info) {
+    return;
+  }
+  select.value = info.selected;
+  const card = select.closest("a.category-card");
+  const img = card ? card.querySelector("img") : document.getElementById("coloring-image");
+  applyArchiveCardImage(img, info, true);
+  if (!card && info.url) {
+    const download = document.querySelector(".actions-panel a[download]");
+    if (download) {
+      download.setAttribute("href", info.url);
+    }
+  }
+}
+// --- onArchiveCardStyleChange end ---
+
+// --- setupArchiveCardSelects start ---
+// One delegated set of listeners. A select inside a card link must not follow the
+// link: the link loses its href while the select has focus.
+function setupArchiveCardSelects() {
+  const isCardSelect = target => target?.matches?.("select[data-archive-style-select]");
+  document.addEventListener("change", event => {
+    if (isCardSelect(event.target)) {
+      onArchiveCardStyleChange(event.target);
+    }
+  });
+  document.addEventListener("focusin", event => {
+    const link = isCardSelect(event.target) ? event.target.closest("a[href]") : null;
+    if (link) {
+      link.setAttribute("data-href", link.getAttribute("href"));
+      link.removeAttribute("href");
+    }
+  });
+  document.addEventListener("focusout", event => {
+    const link = isCardSelect(event.target) ? event.target.closest("a[data-href]") : null;
+    if (link) {
+      link.setAttribute("href", link.getAttribute("data-href"));
+      link.removeAttribute("data-href");
+    }
+  });
+}
+// --- setupArchiveCardSelects end ---
+
 // --- API Functions ---
+// --- getImageUrl start ---
 function getImageUrl(prompt, params = {}) {
   try {
     // Static mode: resolve to local image path if available
@@ -1447,19 +1745,39 @@ function getImageUrl(prompt, params = {}) {
       }
     }
 
+    // Mixed picks a style per item; a specific style applies to every item
+    const identity = findItemIdentity(prompt, params);
+    const itemStyle = styleForItem(identity, prompt);
+
     if (DEBUG_MODE) {
-      debug.log(`getImageUrl called with currentColoringStyle: "${currentColoringStyle}"`);
+      debug.log(`getImageUrl called with item style: "${itemStyle}"`);
     }
 
-    // Include current style in cache key
-    const cacheKey = JSON.stringify({ prompt, params, style: currentColoringStyle });
+    // Include the item style and the archive day in the cache key
+    const cacheKey = JSON.stringify({
+      prompt,
+      params,
+      style: currentColoringStyle,
+      archive: archiveDays ? archiveDays[0].date : "",
+    });
 
     // Check if we have this URL cached
     if (imageUrlCache.has(cacheKey)) {
       if (DEBUG_MODE) {
-        debug.log(`Using cached URL for style "${currentColoringStyle}"`);
+        debug.log(`Using cached URL for style "${itemStyle}"`);
       }
       return imageUrlCache.get(cacheKey);
+    }
+
+    // Archive first: baked images through the fallback ladder. A paid-only style
+    // is locked and requests nothing; an unanswered archive keeps the Worker path.
+    const archived = archiveImageUrl(identity, itemStyle);
+    if (archived?.locked) {
+      return LOCKED_IMAGE_URL;
+    }
+    if (archived?.url) {
+      imageUrlCache.set(cacheKey, archived.url);
+      return archived.url;
     }
 
     const fullParams = { ...DEFAULT_IMAGE_PARAMS, ...params };
@@ -1486,9 +1804,9 @@ function getImageUrl(prompt, params = {}) {
     }
 
     // Add current coloring style to the prompt with HIGH PRIORITY
-    const styleConfig = COLORING_STYLES[currentColoringStyle];
+    const styleConfig = COLORING_STYLES[itemStyle];
     if (DEBUG_MODE) {
-      debug.log(`[getImageUrl] currentColoringStyle: "${currentColoringStyle}"`);
+      debug.log(`[getImageUrl] itemStyle: "${itemStyle}"`);
       debug.log(`[getImageUrl] styleConfig:`, styleConfig);
       debug.log(`[getImageUrl] styleConfig.prompt:`, styleConfig?.prompt);
       debug.log(`[getImageUrl] enhancedPrompt BEFORE style:`, enhancedPrompt);
@@ -1499,7 +1817,7 @@ function getImageUrl(prompt, params = {}) {
     if (styleConfig && styleConfig.prompt) {
       // Special handling for painted preview style - generate colored artwork instead of line art.
       // Hand-colored pencil aesthetic, not watercolor/3D.
-      if (currentColoringStyle === "painted_preview") {
+      if (itemStyle === "painted_preview") {
         coloringPrompt = `${styleConfig.prompt}, coloring page of ${enhancedPrompt}, hand-colored with colored pencils, visible pencil strokes, limited pencil palette, slightly imperfect, not digitally rendered`;
         if (DEBUG_MODE) {
           debug.log(`Applied PAINTED PREVIEW style - generating COLORED artwork`);
@@ -1508,7 +1826,7 @@ function getImageUrl(prompt, params = {}) {
         // Put style at the BEGINNING for maximum priority and effect
         coloringPrompt = `${styleConfig.prompt}, coloring page of ${enhancedPrompt}, black and white line art, no color, no shading, no grayscale, pure outlines only, EMPHASIZE THE STYLE: ${styleConfig.prompt}`;
         if (DEBUG_MODE) {
-          debug.log(`Applied DOMINANT style "${currentColoringStyle}": ${styleConfig.prompt}`);
+          debug.log(`Applied DOMINANT style "${itemStyle}": ${styleConfig.prompt}`);
         }
       }
     } else {
@@ -1589,6 +1907,7 @@ function getImageUrl(prompt, params = {}) {
     return "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIj48cmVjdCB3aWR0aD0iMTAwJSIgaGVpZ2h0PSIxMDAlIiBmaWxsPSIjZjBmMGYwIi8+PHRleHQgeD0iNTAlIiB5PSI1MCUiIGZvbnQtc2l6ZT0iMjAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGFsaWdubWVudC1iYXNlbGluZT0ibWlkZGxlIiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiIgZmlsbD0iIzk5OTk5OSI+SW1hZ2UgRXJyb3I8L3RleHQ+PC9zdmc+";
   }
 }
+// --- getImageUrl end ---
 
 /** Persist the in-memory image URL cache to localStorage (throttled). */
 let _lastImageCacheSave = 0;
@@ -2528,6 +2847,7 @@ function renderRecentAdditions(data) {
   return html;
 }
 
+// --- renderCategory start ---
 function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "popular") {
   if (!categoryData) {
     return (
@@ -2539,7 +2859,11 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
 
   const categoryIcon = getCategoryIcon(categoryKey);
   const itemsPerPage = 20; // Show 20 items per page
-  const totalPages = 8; // Fixed 8 pages as requested
+  const archiveItemCount = Object.keys(categoryData?.items || {}).length;
+  // Archive mode lists the baked subjects only; otherwise a fixed 8 pages as requested
+  const totalPages = categoryData?.archive
+    ? Math.max(1, Math.ceil(archiveItemCount / itemsPerPage))
+    : 8;
 
   const escCatTitle = escapeHtml(categoryData.title);
   const escCatDesc = escapeHtml(categoryData.description || "");
@@ -2584,7 +2908,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                 <button onclick="sortCategory('${categoryKey}', 'az')" class="${sortBy === "az" ? "bg-primary-100 text-primary-800 dark:bg-primary-800 dark:text-primary-100" : "text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"} px-3 py-1 rounded-md text-sm transition-colors">${window.t("category.sort_az")}</button>
             </div>
             <div class="ml-auto">
-                <span class="text-gray-600 dark:text-gray-400 text-sm">${totalPages * itemsPerPage} items across ${totalPages} pages</span>
+                <span class="text-gray-600 dark:text-gray-400 text-sm">${categoryData.archive ? archiveItemCount : totalPages * itemsPerPage} items across ${totalPages} ${totalPages === 1 ? "page" : "pages"}</span>
             </div>
         </div>
         
@@ -2602,10 +2926,14 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
   );
 
   itemsForPage.forEach(({ itemKey, item }) => {
-    const thumbnailUrl = getImageUrl(item.description, {
-      itemKey: itemKey,
-      seed: getDeterministicSeed(categoryKey, itemKey), // ✅ Deterministic across pagination
-    });
+    // Archive items: the image and the style select come from the same baked subject
+    const archiveCard = item.archive ? archiveCardInfo(categoryKey, itemKey) : null;
+    const thumbnailUrl =
+      archiveCard?.url ??
+      getImageUrl(item.description, {
+        itemKey: itemKey,
+        seed: getDeterministicSeed(categoryKey, itemKey), // ✅ Deterministic across pagination
+      });
     const escItemTitle = escapeHtml(item.title || "Untitled");
     const escItemDesc = escapeHtml(item.description);
     html += `
@@ -2617,6 +2945,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                     <img src="${PLACEHOLDER_IMAGE}" data-src="${thumbnailUrl}"
                          data-prompt="${escItemDesc}"
                          data-seed="${getDeterministicSeed(categoryKey, itemKey)}"
+                         ${archiveCard ? `data-archive-category="${escapeHtml(categoryKey)}" data-archive-item="${escapeHtml(itemKey)}" title="${escapeHtml(archiveCard.tag || "")}"` : ""}
                          alt="${escItemTitle}"
                          class="w-full aspect-square object-contain group-hover:opacity-80 transition-opacity relative z-10">
                     <div class="absolute inset-0 bg-primary-600 bg-opacity-0 group-hover:bg-opacity-20 transition-all duration-300 flex items-center justify-center z-20 pointer-events-none">
@@ -2627,6 +2956,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                 </div>
                 <div class="p-3">
                     <h2 class="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">${escItemTitle}</h2>
+                    ${archiveCard ? archiveStyleSelectHtml(categoryKey, itemKey, archiveCard, item.title || "Untitled") : ""}
                 </div>
             </a>
         `;
@@ -2672,8 +3002,10 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
 
   return html;
 }
+// --- renderCategory end ---
 
 // Generate unique items for each page of a category
+// --- generateCategoryPageItems start ---
 function generateCategoryPageItems(
   categoryData,
   categoryKey,
@@ -2700,7 +3032,8 @@ function generateCategoryPageItems(
   }));
 
   // If we don't have enough items for this page, generate some based on existing items
-  if (pageItems.length < itemsPerPage && page <= 8) {
+  // Archive mode lists only the baked subjects: nothing is padded in
+  if (pageItems.length < itemsPerPage && page <= 8 && !categoryData.archive) {
     const existingCount = pageItems.length;
     const neededCount = itemsPerPage - existingCount;
 
@@ -2756,6 +3089,7 @@ function generateCategoryPageItems(
 
   return pageItems;
 }
+// --- generateCategoryPageItems end ---
 
 // Global functions for pagination and sorting
 window.goToPage = function (categoryKey, page, sortBy = "popular") {
@@ -2800,6 +3134,7 @@ function getCurrentSortFromHash() {
   return urlParams.get("sort") || "popular";
 }
 
+// --- renderItem start ---
 function renderItem(itemData, categoryKey, itemKey) {
   if (!itemData) {
     return (
@@ -2809,8 +3144,10 @@ function renderItem(itemData, categoryKey, itemKey) {
     );
   }
 
-  const category = siteData.categories[categoryKey] ||
+  const baseCategory = siteData.categories[categoryKey] ||
     siteData.seasonal_gallery || { title: categoryKey.replace(/_/g, " "), items: {} };
+  // Archive item: previous/next and the breadcrumb follow the baked subjects
+  const category = (itemData.archive && archiveCategory(categoryKey, baseCategory)) || baseCategory;
 
   // Stamp the item's title + description into the URL hash so the Share
   // button (which reads window.location.href) carries a self-contained
@@ -2867,6 +3204,12 @@ function renderItem(itemData, categoryKey, itemKey) {
     }
   }
 
+  // Archive item: the image and the style select come from the same card logic
+  const archiveCard = itemData.archive ? archiveCardInfo(categoryKey, itemKey) : null;
+  if (archiveCard?.url) {
+    imageUrl = archiveCard.url;
+  }
+
   // Simple next/prev logic
   const itemKeys = Object.keys(category.items);
   const currentIndex = itemKeys.indexOf(itemKey);
@@ -2906,6 +3249,7 @@ function renderItem(itemData, categoryKey, itemKey) {
                      data-width="${generationParams.width}"
                      data-height="${generationParams.height}"
                      data-seed="${generationParams.seed}"
+                     ${archiveCard ? `data-archive-category="${escapeHtml(categoryKey)}" data-archive-item="${escapeHtml(itemKey)}" title="${escapeHtml(archiveCard.tag || "")}"` : ""}
                      alt="Coloring page: ${escTitle}"
                      class="max-w-full max-h-[70vh] object-contain rounded shadow relative z-10">
             </div>
@@ -2962,6 +3306,7 @@ function renderItem(itemData, categoryKey, itemKey) {
         </div>
 
         <h1 class="text-3xl font-bold mt-6 mb-2" style="color: var(--text-color);">${escTitle}</h1>
+        ${archiveCard ? `<div class="mb-4 max-w-xs">${archiveStyleSelectHtml(categoryKey, itemKey, archiveCard, itemData.title)}</div>` : ""}
         <p class="mb-6" style="color: var(--text-color);">${escDesc}</p>
 
         <!-- Placeholder for Ads -->
@@ -2993,6 +3338,7 @@ function renderItem(itemData, categoryKey, itemKey) {
     `;
   return html;
 }
+// --- renderItem end ---
 
 // --- Helper Functions ---
 
@@ -4119,6 +4465,7 @@ function renderSkeletonGrid(hash) {
   return `<div class="${gridClass} px-4 py-6">${cards}</div>`;
 }
 
+// --- handleRouteChange start ---
 function handleRouteChange() {
   showLoading(true);
   const hash = window.location.hash || "#";
@@ -4159,7 +4506,7 @@ function handleRouteChange() {
         window.analytics.trackPageView(hash);
       }
       if (hash === "#" || hash === "#/") {
-        mainContent.innerHTML = renderHomepage(siteData);
+        mainContent.innerHTML = renderHomepage(archiveSiteData(siteData));
         mainContent.classList.remove("hidden");
         updateSEO({ type: "home" });
         // Attach the newsletter submit listener synchronously — the render
@@ -4183,7 +4530,7 @@ function handleRouteChange() {
             items: siteData.seasonal_gallery.items,
           };
           mainContent.innerHTML = renderCategory(
-            seasonalCategory,
+            archiveCategory(categoryKey, seasonalCategory) ?? seasonalCategory,
             categoryKey,
             currentPage,
             sortBy
@@ -4222,10 +4569,15 @@ function handleRouteChange() {
           }
 
           // Apply the style from the URL before rendering
-          if (styleKey && COLORING_STYLES[styleKey] && styleKey !== currentColoringStyle) {
+          if (
+            styleKey &&
+            (COLORING_STYLES[styleKey] || styleKey === MIXED_STYLE) &&
+            styleKey !== currentColoringStyle
+          ) {
             currentColoringStyle = styleKey;
             imageUrlCache.clear();
-            const styleName = COLORING_STYLES[styleKey].name || styleKey;
+            cardStyleOverrides.clear();
+            const styleName = COLORING_STYLES[styleKey]?.name || "Mixed";
             showToast(`Applied shared style: ${styleName}`, "info", 2000);
             const styleSelector = document.getElementById("style-selector");
             if (styleSelector) {
@@ -4236,8 +4588,21 @@ function handleRouteChange() {
           let itemData = null;
           let categoryData = null;
 
+          // Archive mode: an item key that is a baked subject of the category is an archive item
+          const archiveBase = archiveLive()
+            ? archiveCategory(
+                categoryKey,
+                siteData?.categories?.[categoryKey] ||
+                  (categoryKey === "seasonal" ? siteData?.seasonal_gallery : null)
+              )
+            : null;
+          const archiveItem = archiveBase?.items?.[itemKey] ?? null;
+
           // Check if it's a seasonal item
-          if (categoryKey === "seasonal" && siteData?.seasonal_gallery?.items?.[itemKey]) {
+          if (archiveItem) {
+            itemData = archiveItem;
+            categoryData = archiveBase;
+          } else if (categoryKey === "seasonal" && siteData?.seasonal_gallery?.items?.[itemKey]) {
             itemData = siteData.seasonal_gallery.items[itemKey];
             categoryData = {
               title: siteData.seasonal_gallery.title,
@@ -4253,7 +4618,7 @@ function handleRouteChange() {
           // This keeps shared links working across catalog regenerations:
           // if the item was deleted or its description changed, the
           // snapshot's title + description still drive the image.
-          const snapshot = readItemSnapshotFromHash();
+          const snapshot = archiveItem ? null : readItemSnapshotFromHash();
           if (snapshot) {
             if (!itemData) {
               // Item no longer in the catalog — reconstruct from snapshot
@@ -4475,7 +4840,7 @@ function handleRouteChange() {
         });
       } else if (hash === "#all-categories") {
         // Show all categories page
-        mainContent.innerHTML = renderAllCategoriesPage(siteData);
+        mainContent.innerHTML = renderAllCategoriesPage(archiveSiteData(siteData));
         mainContent.classList.remove("hidden");
         updateSEO({ type: "collection" });
       } else if (hash === "#favorites") {
@@ -4615,6 +4980,7 @@ function handleRouteChange() {
     }
   }, 100); // Short delay for visual feedback
 }
+// --- handleRouteChange end ---
 
 // --- AI Data Generation ---
 
@@ -5375,6 +5741,7 @@ function getCategoryInfo(categoryKey) {
 
 // --- Multi-provider AI configuration loaded from src/modules/aiProviders.js ---
 
+// --- renderCategoryWithProgressiveLoading start ---
 async function renderCategoryWithProgressiveLoading(
   categoryKey,
   currentPage = 1,
@@ -5408,8 +5775,13 @@ async function renderCategoryWithProgressiveLoading(
             </div>
         `;
 
-    // Ensure category is loaded
-    const categoryData = await ensureCategoryLoaded(categoryKey);
+    // Ensure category is loaded. Archive mode: a category with no bake group is hidden
+    // (not loaded, not rendered); the others list their baked subjects.
+    const hiddenByArchive = archiveLive() && !archiveMod.hasArchiveGroup(categoryKey);
+    let categoryData = hiddenByArchive ? null : await ensureCategoryLoaded(categoryKey);
+    if (categoryData && archiveLive()) {
+      categoryData = archiveCategory(categoryKey, categoryData);
+    }
 
     if (!categoryData) {
       const t = window.t ? window.t.bind(window) : k => k;
@@ -5447,6 +5819,7 @@ async function renderCategoryWithProgressiveLoading(
     showLoading(false);
   }
 }
+// --- renderCategoryWithProgressiveLoading end ---
 
 // Public function to ensure a category is loaded
 async function ensureCategoryLoaded(categoryKey) {
@@ -6338,12 +6711,20 @@ function initThemeHandlers() {
 }
 
 // --- Style Selector Initialization ---
+// --- initStyleSelector start ---
 function initStyleSelector() {
   const styleSelector = document.getElementById("style-selector");
 
   if (styleSelector) {
     // Clear existing options
     styleSelector.innerHTML = "";
+
+    // Mixed is the default: each item gets its own style
+    const mixedOption = document.createElement("option");
+    mixedOption.value = MIXED_STYLE;
+    mixedOption.textContent = "Mixed";
+    mixedOption.className = "text-gray-800";
+    styleSelector.appendChild(mixedOption);
 
     // Dynamically populate options from COLORING_STYLES (aliases and paid-only styles stay hidden)
     Object.entries(COLORING_STYLES).forEach(([key, style]) => {
@@ -6358,7 +6739,7 @@ function initStyleSelector() {
     });
 
     // Load saved style from localStorage or use default
-    const savedStyle = resolveStyleKey(localStorage.getItem("colorverse-style") || "");
+    const savedStyle = resolveStyleKey(localStorage.getItem("colorverse-style") ?? MIXED_STYLE);
     currentColoringStyle = savedStyle;
     styleSelector.value = savedStyle;
 
@@ -6381,6 +6762,7 @@ function initStyleSelector() {
     console.warn("Style selector element not found");
   }
 }
+// --- initStyleSelector end ---
 
 // Load cached image URLs on startup
 function loadCachedImageUrls() {
@@ -6401,6 +6783,7 @@ function loadCachedImageUrls() {
 }
 
 // --- Initialization ---
+// --- initApp start ---
 document.addEventListener("DOMContentLoaded", async () => {
   try {
     debug.log("Initializing ColorVerse app...");
@@ -6425,6 +6808,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // Initialize style selector
     initStyleSelector();
+    setupArchiveCardSelects();
 
     // Set up global error handling for images
     setupGlobalImageErrorHandling();
@@ -6433,20 +6817,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     currentSeason = getCurrentSeason();
     debug.log(`Setting up seasonal theme for: ${currentSeason}`);
 
-    // The daily set is the live view. The old gallery loads only when the
-    // archive is unreachable (window.cvDailySetReady is set in index.html).
-    const dailySetUp = window.cvDailySetReady
-      ? await Promise.race([
-          window.cvDailySetReady,
-          new Promise(resolve => setTimeout(() => resolve(false), 4000)),
-        ])
-      : false;
-    if (dailySetUp && !location.hash) {
-      document.getElementById("main-content")?.setAttribute("hidden", "");
-      document.body.classList.remove("loading");
-      debug.log("Daily set is live; the old gallery is not loaded");
-      return;
-    }
+    // Archive image source (never blocks the page for long; Worker path if it fails)
+    await loadArchiveSource();
 
     // Generate site data (this will use cache if available)
     await generateSiteData();
@@ -6486,6 +6858,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 });
+// --- initApp end ---
 
 // Clear cache function for development
 function clearAllCache() {
