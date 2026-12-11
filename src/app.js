@@ -4,14 +4,6 @@
  */
 
 // --- Constants & Configuration ---
-const API_BASE_URL = "https://gen.pollinations.ai/image/";
-const DEFAULT_IMAGE_PARAMS = {
-  width: 768,
-  height: 768,
-  seed: () => Math.floor(Math.random() * 100000), // Random seed per image
-  nologo: true,
-  // Removed model parameter to let API choose default
-};
 
 // Debug mode detection - enable with ?debug=true or #debug in URL
 const DEBUG_MODE = (() => {
@@ -42,53 +34,8 @@ if (DEBUG_MODE) {
   console.log("%cAdd ?debug=true to URL to see all logs", "color: #888;");
 }
 
-// Dynamic referrer based on domain name
-function getDynamicReferrer() {
-  // Always use dseeker.github.io
-  return "dseeker.github.io";
-}
-
-const REFERRER_ID = getDynamicReferrer(); // Dynamic referrer for API usage tracking
 const PLACEHOLDER_IMAGE =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-
-// --- Static Build Mode ---
-// When served from dist/, window.__COLORVERSE_STATIC__ is true and content is pre-generated
-const STATIC_MODE = !!window.__COLORVERSE_STATIC__;
-const STATIC_DATA_URL = window.__COLORVERSE_DATA_URL__ || "./site-data.json";
-const STATIC_IMAGES_BASE = window.__COLORVERSE_IMAGES_BASE__ || "./images";
-// Static IMAGES are opt-in: only use the local pre-generated image file map when
-// explicitly enabled. Data static mode (above) is independent. On GitHub Pages
-// we serve site-data.json from the worker but generate images on-demand through
-// the image-proxy worker, so we don't want getImageUrl to return local ./images
-// paths that would 404.
-const STATIC_IMAGES_ENABLED = !!window.__COLORVERSE_STATIC_IMAGES__;
-
-// --- Worker-centric image + catalog mode (Round 2) ---
-// When on, the client fetches the catalog from the content-api /catalog route
-// (instead of the legacy image-proxy /data route) and requests images through
-// the image-proxy /image route (model fallback chain + API key owned server-side).
-// Feature-flagged OFF until Phase 3 (deploy + prime + flip). When off, every
-// code path below is byte-for-byte identical to the legacy behavior.
-const WORKER_IMAGE_MODE = !!window._env?.WORKER_IMAGE_MODE;
-// Content-api base URL for the /catalog route (empty until deployed; see
-// window._env in index.html). When WORKER_IMAGE_MODE is on but this is empty,
-// the catalog fetch falls back to the legacy DATA_URL.
-const WORKER_CONTENT_API_URL = window._env?.CONTENT_API_URL || "";
-// Maximum number of /catalog polls while the worker is generating a fresh
-// catalog (202 + Retry-After). 12 polls × 10s ≈ 2 min, matching the worker's
-// 120s generation-lock TTL.
-const CATALOG_MAX_POLLS = 12;
-
-// In static mode, map item keys to local image paths
-let staticImageMap = null; // Populated on load in static mode
-
-function sanitizeFilename(str) {
-  return str
-    .replace(/[^a-z0-9_-]/gi, "_")
-    .substring(0, 80)
-    .toLowerCase();
-}
 
 // Escape AI-generated text before interpolating into HTML.
 // Use for any ${itemData.title} / ${itemData.description} that lands in
@@ -113,32 +60,6 @@ function escapeJsAttr(value) {
   return escapeHtml(value).replace(/\\/g, "\\\\").replace(/'/g, "\\&#39;");
 }
 
-// Build image lookup map from static site data
-function buildStaticImageMap(data) {
-  const map = new Map();
-  for (const [catKey, catData] of Object.entries(data.categories || {})) {
-    let firstItemPath = null;
-    for (const itemKey of Object.keys(catData.items || {})) {
-      const filename = sanitizeFilename(itemKey) + ".jpg";
-      const path = `${STATIC_IMAGES_BASE}/${catKey}/${filename}`;
-      map.set(itemKey, path);
-      if (!firstItemPath) {
-        firstItemPath = path;
-      }
-    }
-    // Map category key to its first item's image (for category thumbnails)
-    if (firstItemPath) {
-      map.set(catKey, firstItemPath);
-    }
-  }
-  // Seasonal items
-  for (const itemKey of Object.keys(data.seasonal_gallery?.items || {})) {
-    const filename = sanitizeFilename(itemKey) + ".jpg";
-    map.set(itemKey, `${STATIC_IMAGES_BASE}/seasonal/${filename}`);
-  }
-  return map;
-}
-
 /**
  * Creates deterministic 32-bit integer hash from string
  * Same input ALWAYS produces same output (deterministic)
@@ -153,124 +74,6 @@ function stringToHash(str) {
   }
   return Math.abs(hash);
 }
-
-// --- Worker-centric mode: user identity + catalog fetch (Round 2) ---
-// Creates (or reuses) a stable per-browser user id and returns its djb2 hash.
-// The raw uuid is never sent to the network — only the hash is (as the
-// X-ColorVerse-UID header on /catalog and the uid query param on /image), so
-// it stays out of CF logs, browser history, and shared URLs.
-function getOrCreateUserId() {
-  const KEY = "colorverse-user-id";
-  let uid;
-  try {
-    uid = localStorage.getItem(KEY);
-  } catch {
-    uid = null; // localStorage can throw in private-browsing edge cases
-  }
-  if (!uid) {
-    uid =
-      typeof crypto !== "undefined" && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
-    try {
-      localStorage.setItem(KEY, uid);
-    } catch (e) {
-      console.warn("Failed to persist user id:", e);
-    }
-  }
-  // Hash before sending — keeps raw uuid out of CF logs/browser history
-  return stringToHash(uid).toString(16);
-}
-
-// Compute once at load; stable for the lifetime of the page session.
-const hashedUid = getOrCreateUserId();
-
-// Fetch the catalog from the content-api /catalog route, polling while the
-// worker generates a fresh catalog (202 + Retry-After). Resolves with the
-// parsed catalog (same site-data.json shape) or null when the worker is
-// unreachable / exhausted, so callers can fall back to the legacy path.
-// --- fetchWorkerCatalog start ---
-async function fetchWorkerCatalog(seed = "") {
-  if (!WORKER_CONTENT_API_URL) {
-    console.warn(
-      "[WorkerMode] WORKER_IMAGE_MODE is on but CONTENT_API_URL is empty — falling back to legacy data route"
-    );
-    return null;
-  }
-  const url = `${WORKER_CONTENT_API_URL}/catalog?seed=${encodeURIComponent(seed)}`;
-  const headers = { "X-ColorVerse-UID": hashedUid };
-
-  let rateLimitRetries = 0;
-  const MAX_RATE_LIMIT_RETRIES = 3;
-
-  for (let attempt = 0; attempt <= CATALOG_MAX_POLLS; attempt++) {
-    try {
-      const response = await fetch(url, { headers });
-      if (response.status === 202) {
-        // Catalog is being generated — poll after Retry-After (default 10s)
-        const retryAfterHeader = response.headers.get("Retry-After");
-        const retryAfter = retryAfterHeader ? parseFloat(retryAfterHeader) : NaN;
-        const delayMs = Number.isFinite(retryAfter) ? retryAfter * 1000 : 10000;
-        if (attempt < CATALOG_MAX_POLLS) {
-          await new Promise(resolve => setTimeout(resolve, delayMs));
-          continue;
-        }
-        console.warn("[WorkerMode] Catalog still generating after max polls");
-        return null;
-      }
-      // 429 Too Many Requests — exponential backoff with jitter
-      if (response.status === 429) {
-        rateLimitRetries++;
-        if (rateLimitRetries > MAX_RATE_LIMIT_RETRIES) {
-          console.warn("[WorkerMode] Rate limited after max retries, falling back to legacy route");
-          return null;
-        }
-        // Read dynamic Retry-After or X-RateLimit-Reset headers
-        const retryAfterHeader = response.headers.get("Retry-After");
-        const resetUnix = response.headers.get("X-RateLimit-Reset");
-        let waitSeconds;
-        if (retryAfterHeader && Number.isFinite(parseFloat(retryAfterHeader))) {
-          waitSeconds = parseFloat(retryAfterHeader);
-        } else if (resetUnix) {
-          // Wait until the hour window resets, minus a small buffer
-          waitSeconds = Math.max(
-            1,
-            Math.ceil((parseInt(resetUnix, 10) * 1000 - Date.now()) / 1000)
-          );
-        } else {
-          // Fallback: exponential backoff with jitter
-          waitSeconds = Math.min(300, Math.pow(2, rateLimitRetries));
-        }
-        // Apply jitter: +/-20%
-        const jitter = waitSeconds * (0.8 + Math.random() * 0.4);
-        const delayMs = Math.ceil(jitter * 1000);
-        console.warn(
-          `[WorkerMode] 429 rate limited (attempt ${rateLimitRetries}/${MAX_RATE_LIMIT_RETRIES}), retrying in ${Math.round(jitter)}s`
-        );
-        await new Promise(resolve => setTimeout(resolve, delayMs));
-        continue;
-      }
-      if (response.status === 200) {
-        rateLimitRetries = 0; // Reset counter on success
-        const data = await response.json();
-        if (!data || typeof data !== "object" || !data.categories) {
-          console.warn("[WorkerMode] Catalog response missing categories, falling back");
-          return null;
-        }
-        return data;
-      }
-      // 503 (unconfigured/kill-switch), 502, 500, 404 — fall back to legacy (no retry for non-429 errors)
-      console.warn(`[WorkerMode] Catalog fetch ${response.status}, falling back to legacy route`);
-      return null;
-    } catch (err) {
-      // Network error (offline, CORS, worker down) — fall back to legacy
-      console.warn(`[WorkerMode] Catalog fetch network error, falling back: ${err.message}`);
-      return null;
-    }
-  }
-  return null;
-}
-// --- fetchWorkerCatalog end ---
 
 /**
  * Generates consistent seed for items WITH category context
@@ -292,12 +95,8 @@ function getDeterministicSeedFromItemKey(itemKey) {
 
 // Coloring book styles: the one list is src/shared/prompts.js COLORING_STYLES, handed over by the
 // inline module in index.html as window.CV_STYLES. Filled in at the start of the
-// DOMContentLoaded handler, before anything renders.
+// DOMContentLoaded handler, before anything renders. The style list is not category data.
 let COLORING_STYLES = {};
-// Categories: the one list is src/shared/categories.js CATEGORIES (window.CV_CATEGORIES).
-let CATEGORIES = [];
-// The 25 content categories (no seasonal pseudo-category), in display order.
-let CONTENT_CATEGORY_KEYS = [];
 
 // --- loadSharedModules start ---
 async function loadSharedModules() {
@@ -305,10 +104,6 @@ async function loadSharedModules() {
     await window.cvModulesReady;
   }
   COLORING_STYLES = window.CV_STYLES || {};
-  CATEGORIES = window.CV_CATEGORIES || [];
-  CONTENT_CATEGORY_KEYS = CATEGORIES.filter(category => !category.pseudo).map(
-    category => category.key
-  );
 }
 // --- loadSharedModules end ---
 
@@ -400,40 +195,6 @@ const SEASONAL_THEMES = {
     gradient: "from-blue-400 to-indigo-600",
     icon: "fas fa-snowflake",
   },
-};
-
-// Category icons mapping
-const CATEGORY_ICONS = {
-  animals: "fas fa-paw",
-  fantasy: "fas fa-dragon",
-  mandalas: "fas fa-dharmachakra",
-  vehicles: "fas fa-car",
-  nature: "fas fa-leaf",
-  food: "fas fa-utensils",
-  space: "fas fa-rocket",
-  abstract: "fas fa-paint-brush",
-  flowers: "fas fa-spa",
-  ocean: "fas fa-water",
-  dinosaurs: "fas fa-bone",
-  mythical: "fas fa-hat-wizard",
-  birds: "fas fa-feather-alt",
-  insects: "fas fa-bug",
-  architecture: "fas fa-landmark",
-  sports: "fas fa-basketball-ball",
-  seasonal: "fas fa-calendar-alt",
-  patterns: "fas fa-shapes",
-  science: "fas fa-atom",
-  music: "fas fa-music",
-  memes: "fas fa-laugh-squint",
-  adult_zen: "fas fa-wine-glass",
-  spicy_bold: "fas fa-skull",
-  children_characters: "fas fa-child",
-  vintage_retro: "fas fa-record-vinyl",
-  gaming_tech: "fas fa-gamepad",
-  holidays: "fas fa-gift",
-  music_dance: "fas fa-guitar",
-  steampunk: "fas fa-cog",
-  tribal_ethnic: "fas fa-mask",
 };
 
 // --- Style Management Functions ---
@@ -1358,18 +1119,6 @@ function setupLazyLoading() {
   });
 }
 
-// --- Cache Constants ---
-const CACHE_KEY_SITE_DATA = "colorverse-site-data";
-const CACHE_KEY_TIMESTAMP = "colorverse-cache-timestamp";
-// v2: bumped from "colorverse-image-urls" so stale legacy URLs (with model=
-// and key= params) from pre-WORKER_IMAGE_MODE sessions don't persist after
-// the flag flips — the /image route URL shape has no model/key params.
-const CACHE_KEY_IMAGE_URLS = "colorverse-image-urls-v2";
-const CACHE_DURATION = {
-  HOURS: 168, // Cache expires after 7 days in production
-  DEV_MINUTES: 10, // Cache expires after 10 minutes in dev mode
-};
-
 // --- DOM Elements ---
 const mainContent = document.getElementById("main-content");
 const loadingIndicator = document.getElementById("loading-indicator");
@@ -1443,7 +1192,6 @@ Object.defineProperty(window, "siteData", {
   configurable: true,
 });
 let currentSeason = getCurrentSeason();
-let featuredCategories = []; // Will store our featured categories
 const imageUrlCache = new LRUCache(MAX_CACHE_SIZE); // LRU Cache for image URLs (max 100 entries)
 
 // --- Archive image source ---
@@ -1454,35 +1202,12 @@ const LOCKED_IMAGE_URL =
     '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="100%" height="100%" fill="#f3f4f6"/><text x="50%" y="50%" font-size="16" text-anchor="middle" fill="#6b7280" font-family="sans-serif">Paid style</text></svg>'
   );
 
-// The monthly archive supplies baked images. app.js is a classic script, so the
-// module is loaded with a dynamic import. archiveMod/archiveDays stay null when
-// the archive is unreachable and getImageUrl then keeps the Worker /image path.
+// The monthly archive supplies the day's catalog and the baked images. app.js is a
+// classic script, so src/services/dailySet.js is loaded with a dynamic import
+// (see loadSiteData). archiveMod/archiveDays stay null when the archive has no valid
+// day; items then have no image and the page shows its empty state.
 let archiveMod = null;
 let archiveDays = null;
-
-// --- loadArchiveSource start ---
-async function loadArchiveSource() {
-  try {
-    archiveMod = await import("./services/dailySet.js?v=3");
-  } catch (err) {
-    console.warn("[archive] module not loaded, using the Worker image path:", err);
-    return;
-  }
-  const day = await Promise.race([
-    archiveMod.loadArchiveDay(),
-    new Promise(resolve => setTimeout(() => resolve(null), 2500)),
-  ]);
-  if (!day) {
-    return;
-  }
-  archiveDays = [day];
-  imageUrlCache.clear();
-  // Earlier days feed the L3 rung; they arrive in the background.
-  archiveMod.loadHistory(day.date).then(history => {
-    archiveDays = [day, ...history];
-  });
-}
-// --- loadArchiveSource end ---
 
 // --- findItemIdentity start ---
 // Which site item an image belongs to. Image calls pass the item description, and
@@ -1503,7 +1228,6 @@ function findItemIdentity(prompt, params) {
     for (const [categoryKey, category] of Object.entries(siteData?.categories || {})) {
       add(categoryKey, category.items);
     }
-    add("seasonal", siteData?.seasonal_gallery?.items);
   }
   const byPrompt = itemIndex.get(prompt);
   if (byPrompt) {
@@ -1517,41 +1241,47 @@ function findItemIdentity(prompt, params) {
 }
 // --- findItemIdentity end ---
 
+// --- itemArchiveRef start ---
+// The baked subject { groupKey, subjectId } of a site item, or null.
+function itemArchiveRef(identity) {
+  if (!identity) {
+    return null;
+  }
+  return siteData?.categories?.[identity.categoryKey]?.items?.[identity.itemKey]?.archive ?? null;
+}
+// --- itemArchiveRef end ---
+
 // --- styleForItem start ---
 // The style one item uses. A specific selector choice applies to every item.
-// Mixed picks per item from hash(day + item key): from the archive's baked
-// styles when it answered, otherwise from the free styles of COLORING_STYLES.
-function styleForItem(identity, prompt) {
+// Mixed picks per item from hash(day + item key) among the styles baked that day.
+function styleForItem(identity) {
   if (currentColoringStyle !== MIXED_STYLE) {
     return currentColoringStyle;
   }
-  const itemKey = identity?.itemKey || prompt;
-  if (archiveMod && archiveDays) {
-    return archiveMod.resolveItemImage({
-      days: archiveDays,
-      categoryKey: identity?.categoryKey || "",
-      itemKey,
-      selection: MIXED_STYLE,
-    }).style;
+  const ref = itemArchiveRef(identity);
+  if (!archiveMod || !archiveDays || !ref) {
+    return "";
   }
-  const free = Object.keys(COLORING_STYLES)
-    .filter(key => key && !COLORING_STYLES[key].alias && !COLORING_STYLES[key].paid)
-    .sort();
-  const today = new Date().toISOString().slice(0, 10);
-  return free[stringToHash(`${today}|${itemKey}`) % free.length];
+  return archiveMod.resolveItemImage({
+    days: archiveDays,
+    groupKey: ref.groupKey,
+    subjectId: ref.subjectId,
+    selection: MIXED_STYLE,
+  }).style;
 }
 // --- styleForItem end ---
 
 // --- archiveImageUrl start ---
-// Baked image for an item (L1 to L5 through resolveSlot), or null to use the Worker.
+// The baked image of an item (L1 to L5 through resolveSlot), or null when the day has none.
 function archiveImageUrl(identity, style) {
-  if (!archiveMod || !archiveDays || !identity) {
+  const ref = itemArchiveRef(identity);
+  if (!archiveMod || !archiveDays || !ref) {
     return null;
   }
   return archiveMod.resolveItemImage({
     days: archiveDays,
-    categoryKey: identity.categoryKey,
-    itemKey: identity.itemKey,
+    groupKey: ref.groupKey,
+    subjectId: ref.subjectId,
     selection: style,
   });
 }
@@ -1568,66 +1298,22 @@ function archiveLive() {
 }
 // --- archiveLive end ---
 
-// --- archiveCategory start ---
-// Archive mode: the category's items are the baked subjects of its group, keyed by
-// subjectId and titled from it. Returns null for a category that has no group or no
-// baked subject (hidden). Name and description stay those of the catalog.
-function archiveCategory(categoryKey, category) {
-  if (!archiveLive() || !category) {
-    return category;
-  }
-  const rows = archiveMod.archiveCategoryItems(
-    archiveDays[0].manifest,
-    categoryKey,
-    archiveDays[0].catalog
-  );
-  if (rows.length === 0) {
-    return null;
-  }
-  const items = {};
-  for (const row of rows) {
-    items[row.subjectId] = {
-      title: row.title,
-      description: row.description ?? `${row.title} coloring page`,
-      keywords: row.keywords,
-      archive: { groupKey: row.groupKey, subjectId: row.subjectId },
-    };
-  }
-  return { ...category, items, archive: true };
-}
-// --- archiveCategory end ---
-
-// --- archiveSiteData start ---
-// The site data as the home and category lists show it: archive categories only.
-function archiveSiteData(data) {
-  if (!archiveLive() || !data?.categories) {
-    return data;
-  }
-  const categories = {};
-  for (const [key, category] of Object.entries(data.categories)) {
-    const view = archiveCategory(key, category);
-    if (view) {
-      categories[key] = view;
-    }
-  }
-  return { ...data, categories };
-}
-// --- archiveSiteData end ---
-
 // --- archiveCardInfo start ---
-// Style, options and image URL of one archive card (null when the archive is down).
+// Style, options and image URL of one card (null when the item has no image).
 function archiveCardInfo(categoryKey, itemKey) {
-  const groupKey = archiveLive() ? archiveMod.CATEGORY_GROUPS[categoryKey] : null;
-  if (!groupKey) {
+  const ref = archiveLive() ? siteData?.categories?.[categoryKey]?.items?.[itemKey]?.archive : null;
+  if (!ref) {
     return null;
   }
-  return archiveMod.resolveCardImage({
+  const info = archiveMod.resolveCardImage({
     days: archiveDays,
-    groupKey,
-    subjectId: itemKey,
+    groupKey: ref.groupKey,
+    subjectId: ref.subjectId,
     selection: currentColoringStyle,
     override: cardStyleOverrides.get(`${categoryKey}/${itemKey}`),
   });
+  // An item with no style baked and no earlier image has nothing to select or show
+  return info.options.length > 0 || info.url ? info : null;
 }
 // --- archiveCardInfo end ---
 
@@ -1707,44 +1393,28 @@ function setupArchiveCardSelects() {
 }
 // --- setupArchiveCardSelects end ---
 
-// --- API Functions ---
+// --- Image URLs ---
 // --- getImageUrl start ---
+// The image of an item comes only from the day's manifest (archive). `prompt` is the item
+// description, which identifies the item (see findItemIdentity). An item with no image in
+// the day gets the empty placeholder; a paid-only style gets the lock image. Nothing is
+// requested from a generator.
 function getImageUrl(prompt, params = {}) {
   try {
-    // Static mode: resolve to local image path if available
-    if (STATIC_IMAGES_ENABLED && STATIC_MODE && staticImageMap && params.itemKey) {
-      const localPath = staticImageMap.get(params.itemKey);
-      if (localPath) {
-        return localPath;
-      }
-    }
-
-    // Mixed picks a style per item; a specific style applies to every item
     const identity = findItemIdentity(prompt, params);
-    const itemStyle = styleForItem(identity, prompt);
-
-    if (DEBUG_MODE) {
-      debug.log(`getImageUrl called with item style: "${itemStyle}"`);
-    }
+    const itemStyle = styleForItem(identity);
 
     // Include the item style and the archive day in the cache key
     const cacheKey = JSON.stringify({
       prompt,
-      params,
+      itemKey: params.itemKey ?? "",
       style: currentColoringStyle,
       archive: archiveDays ? archiveDays[0].date : "",
     });
-
-    // Check if we have this URL cached
     if (imageUrlCache.has(cacheKey)) {
-      if (DEBUG_MODE) {
-        debug.log(`Using cached URL for style "${itemStyle}"`);
-      }
       return imageUrlCache.get(cacheKey);
     }
 
-    // Archive first: baked images through the fallback ladder. A paid-only style
-    // is locked and requests nothing; an unanswered archive keeps the Worker path.
     const archived = archiveImageUrl(identity, itemStyle);
     if (archived?.locked) {
       return LOCKED_IMAGE_URL;
@@ -1753,257 +1423,20 @@ function getImageUrl(prompt, params = {}) {
       imageUrlCache.set(cacheKey, archived.url);
       return archived.url;
     }
-
-    const fullParams = { ...DEFAULT_IMAGE_PARAMS, ...params };
-
-    // Use deterministic seed if not explicitly provided as number
-    let seed; // Declare seed outside the if block so it's accessible later
-    if (!fullParams.seed || typeof fullParams.seed !== "number") {
-      // Hash prompt to ensure consistency across all views (Q2-B)
-      seed = stringToHash(prompt);
-      fullParams.seed = seed;
-      if (DEBUG_MODE) {
-        debug.log(`[Seed] Using deterministic seed for prompt: ${seed}`);
-      }
-    } else {
-      seed = typeof fullParams.seed === "function" ? fullParams.seed() : fullParams.seed;
-      fullParams.seed = seed;
-    }
-
-    // Add seasonal keywords if seasonal theme is active and not already in prompt
-    let enhancedPrompt = prompt;
-    const seasonalTheme = SEASONAL_THEMES[currentSeason];
-    if (params.seasonal && seasonalTheme && !prompt.toLowerCase().includes(currentSeason)) {
-      enhancedPrompt = `${prompt}, ${seasonalTheme.prompt}`;
-    }
-
-    // Add current coloring style to the prompt with HIGH PRIORITY
-    const styleConfig = COLORING_STYLES[itemStyle];
-    if (DEBUG_MODE) {
-      debug.log(`[getImageUrl] itemStyle: "${itemStyle}"`);
-      debug.log(`[getImageUrl] styleConfig:`, styleConfig);
-      debug.log(`[getImageUrl] styleConfig.prompt:`, styleConfig?.prompt);
-      debug.log(`[getImageUrl] enhancedPrompt BEFORE style:`, enhancedPrompt);
-    }
-
-    // Create coloring prompt with STYLE-FIRST approach for maximum effect
-    let coloringPrompt;
-    if (styleConfig && styleConfig.prompt) {
-      // Special handling for painted preview style - generate colored artwork instead of line art.
-      // Hand-colored pencil aesthetic, not watercolor/3D.
-      if (itemStyle === "painted_preview") {
-        coloringPrompt = `${styleConfig.prompt}, coloring page of ${enhancedPrompt}, hand-colored with colored pencils, visible pencil strokes, limited pencil palette, slightly imperfect, not digitally rendered`;
-        if (DEBUG_MODE) {
-          debug.log(`Applied PAINTED PREVIEW style - generating COLORED artwork`);
-        }
-      } else {
-        // Put style at the BEGINNING for maximum priority and effect
-        coloringPrompt = `${styleConfig.prompt}, coloring page of ${enhancedPrompt}, black and white line art, no color, no shading, no grayscale, pure outlines only, EMPHASIZE THE STYLE: ${styleConfig.prompt}`;
-        if (DEBUG_MODE) {
-          debug.log(`Applied DOMINANT style "${itemStyle}": ${styleConfig.prompt}`);
-        }
-      }
-    } else {
-      // For unstyled images, use the classic approach
-      coloringPrompt = `high contrast black and white line art coloring page, ${enhancedPrompt}, pure outlines with no shading, no color, no grayscale, thick clean lines, simple contours only`;
-      if (DEBUG_MODE) {
-        debug.log(`No style applied - using classic approach`);
-      }
-    }
-
-    if (DEBUG_MODE) {
-      debug.log(`Final coloring prompt: ${coloringPrompt.substring(0, 200)}...`);
-      debug.log(
-        `Style applied: ${styleConfig ? "YES" : "NO"} - Using ${styleConfig ? "style-aware" : "generic"} base prompt`
-      );
-    }
-
-    const query = new URLSearchParams({
-      width: fullParams.width,
-      height: fullParams.height,
-      seed: seed,
-      nologo: fullParams.nologo,
-      referrer: REFERRER_ID,
-      // Default model — worker applies the full fallback chain if this one fails.
-      // Decided 2026-10-09 after visual comparison of 24 test images.
-      model: "microsoft/mai-image-2.6-flash",
-      // enhance=false so style keywords reach the model unmodified — Pollinations'
-      // prompt enhancer was diluting the style prompts (the root cause of the
-      // "style dropdown does nothing" bug).
-      enhance: "false",
-      quality: "medium", // Balance between quality and speed
-    });
-    // Only send a key when the feature flag is on AND a key is configured.
-    // NOTE: anonymous tier 401s on fresh flux requests as of Oct 2026 — flip flag with a valid
-    // pk_* key, or set IMAGE_PROXY_URL to the deployed worker (sk_* server-side, no key in client).
-    if (window._env?.USE_POLLINATIONS_API_KEY && window._env?.POLLINATIONS_API_KEY) {
-      query.set("key", window._env.POLLINATIONS_API_KEY);
-    }
-
-    // If image proxy is configured, route through it (keeps API key server-side)
-    const imageProxyUrl = window._env?.IMAGE_PROXY_URL;
-    if (imageProxyUrl) {
-      if (WORKER_IMAGE_MODE) {
-        // /image route: the worker owns the model fallback chain + API key, so
-        // model, key, referrer, enhance, quality, nologo are all dropped from
-        // the client URL. The prompt is the cache key — keep the assembly
-        // above (style-first, deterministic) exactly as-is.
-        const imageQuery = new URLSearchParams({
-          prompt: coloringPrompt,
-          seed: seed,
-          width: fullParams.width,
-          height: fullParams.height,
-          uid: hashedUid,
-        });
-        const imageUrl = `${imageProxyUrl}/image?${imageQuery.toString()}`;
-        imageUrlCache.set(cacheKey, imageUrl);
-        persistImageCache();
-        return imageUrl;
-      }
-      const proxyParams = new URLSearchParams(query);
-      proxyParams.set("prompt", coloringPrompt);
-      const imageUrl = `${imageProxyUrl}?${proxyParams.toString()}`;
-      imageUrlCache.set(cacheKey, imageUrl);
-      persistImageCache();
-      return imageUrl;
-    }
-
-    const imageUrl = `${API_BASE_URL}${encodeURIComponent(coloringPrompt)}?${query.toString()}`;
-
-    // Cache the URL
-    imageUrlCache.set(cacheKey, imageUrl);
-    persistImageCache();
-
-    return imageUrl;
+    return PLACEHOLDER_IMAGE;
   } catch (error) {
-    console.error("Error generating image URL:", error, "for prompt:", prompt);
-    // Return a placeholder or default image URL if there's an error
-    return "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIj48cmVjdCB3aWR0aD0iMTAwJSIgaGVpZ2h0PSIxMDAlIiBmaWxsPSIjZjBmMGYwIi8+PHRleHQgeD0iNTAlIiB5PSI1MCUiIGZvbnQtc2l6ZT0iMjAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGFsaWdubWVudC1iYXNlbGluZT0ibWlkZGxlIiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiIgZmlsbD0iIzk5OTk5OSI+SW1hZ2UgRXJyb3I8L3RleHQ+PC9zdmc+";
+    console.error("Error resolving image URL:", error, "for prompt:", prompt);
+    return PLACEHOLDER_IMAGE;
   }
 }
 // --- getImageUrl end ---
 
-/** Persist the in-memory image URL cache to localStorage (throttled). */
-let _lastImageCacheSave = 0;
-function persistImageCache() {
-  const now = Date.now();
-  // Throttle to at most once per 2 seconds to avoid excessive localStorage writes
-  if (now - _lastImageCacheSave < 2000) {
-    return;
-  }
-  _lastImageCacheSave = now;
-  try {
-    const cachedUrls = Object.fromEntries(imageUrlCache.entries());
-    localStorage.setItem(CACHE_KEY_IMAGE_URLS, JSON.stringify(cachedUrls));
-  } catch (e) {
-    console.warn("Failed to persist image URL cache:", e);
-  }
-}
-
-// --- Cache Utility Functions ---
-function isCacheValid() {
-  const timestamp = localStorage.getItem(CACHE_KEY_TIMESTAMP);
-  if (!timestamp) {
-    return false;
-  }
-
-  const cacheTime = new Date(parseInt(timestamp));
-  const now = new Date();
-
-  // Calculate expiration time based on environment
-  let expirationTime;
-  if (DEBUG_MODE) {
-    expirationTime = new Date(cacheTime.getTime() + CACHE_DURATION.DEV_MINUTES * 60 * 1000);
-    debug.log(`Dev mode: Cache expires in ${CACHE_DURATION.DEV_MINUTES} minutes`);
-  } else {
-    expirationTime = new Date(cacheTime.getTime() + CACHE_DURATION.HOURS * 60 * 60 * 1000);
-  }
-
-  return now < expirationTime;
-}
-
-function saveToCache(data) {
-  try {
-    // Check if data is valid before caching
-    if (!data || !data.categories) {
-      console.warn("Skipping cache save - invalid data structure");
-      return false;
-    }
-
-    // Check available storage space (if supported)
-    if (navigator.storage && navigator.storage.estimate) {
-      navigator.storage.estimate().then(estimate => {
-        const percentage = (estimate.usage / estimate.quota) * 100;
-        if (percentage > 90) {
-          console.warn("Storage is almost full - clearing cache");
-          localStorage.removeItem(CACHE_KEY_SITE_DATA);
-        }
-      });
-    }
-
-    localStorage.setItem(CACHE_KEY_SITE_DATA, JSON.stringify(data));
-    localStorage.setItem(CACHE_KEY_TIMESTAMP, Date.now().toString());
-    debug.log("Site data cached successfully");
-    return true;
-  } catch (error) {
-    console.warn("Failed to cache site data:", error);
-    // If storage is full, clear it and try again
-    try {
-      localStorage.clear();
-      localStorage.setItem(CACHE_KEY_SITE_DATA, JSON.stringify(data));
-      localStorage.setItem(CACHE_KEY_TIMESTAMP, Date.now().toString());
-      debug.log("Site data cached successfully after clearing");
-      return true;
-    } catch (e) {
-      console.error("Still failed to cache after clearing localStorage:", e);
-      return false;
-    }
-  }
-}
-
-function loadFromCache() {
-  try {
-    const cachedData = localStorage.getItem(CACHE_KEY_SITE_DATA);
-    if (cachedData) {
-      const parsedData = JSON.parse(cachedData);
-
-      // Validate the cached data structure
-      if (!parsedData || !parsedData.categories) {
-        console.warn("Cached data is invalid - missing required fields");
-        return null;
-      }
-
-      // Check if we have enough categories
-      const categoryCount = Object.keys(parsedData.categories).length;
-      if (categoryCount < 5) {
-        console.warn(`Cached data has insufficient categories (${categoryCount})`);
-        return null;
-      }
-
-      debug.log(`Loaded valid cached data with ${categoryCount} categories`);
-      categoryLoadingState.loadedCategories = new Set(
-        (Array.isArray(parsedData.expandedCategories) ? parsedData.expandedCategories : []).filter(
-          key =>
-            parsedData.categories[key]?.items &&
-            Object.keys(parsedData.categories[key].items).length >= CATEGORY_TARGET_SIZE
-        )
-      );
-      return parsedData;
-    }
-  } catch (error) {
-    console.warn("Failed to load cached site data:", error);
-    // Clear invalid cache data
-    localStorage.removeItem(CACHE_KEY_SITE_DATA);
-    localStorage.removeItem(CACHE_KEY_TIMESTAMP);
-  }
-  return null;
-}
-
-// Function to get a category icon
+// --- getCategoryIcon start ---
+// The category's icon class, from the day's catalog.
 function getCategoryIcon(categoryKey) {
-  // Default to paintbrush if no specific icon is found
-  return CATEGORY_ICONS[categoryKey] || "fas fa-paint-brush";
+  return archiveMod ? archiveMod.categoryIcon(siteData, categoryKey) : "";
 }
+// --- getCategoryIcon end ---
 
 // Function to get a random pastel gradient for colorful theme
 function getRandomPastelGradient() {
@@ -2135,23 +1568,15 @@ function renderSection(content, title = "", id = "") {
     </section>
     `;
 }
+// --- renderHomepage start ---
 
 function renderHomepage(data) {
   if (!data || !data.categories) {
     return '<p class="text-center text-red-500">Error: Could not load categories.</p>';
   }
 
-  // Select featured categories if not already done
-  if (featuredCategories.length === 0) {
-    // Catalogs may contain empty category shells. Feature pages visitors can
-    // actually open, rather than sending them into on-demand text generation.
-    const categoryKeys = Object.keys(data.categories).filter(
-      key => Object.keys(data.categories[key]?.items || {}).length > 0
-    );
-    // Randomly select 4 categories but ensure they're always the same for consistency
-    const shuffled = [...categoryKeys].sort(() => 0.5 - Math.random());
-    featuredCategories = shuffled.slice(0, 4);
-  }
+  // The featured categories are the ones the day's catalog flags, in `order`
+  const featuredCategories = archiveMod.featuredCategoryKeys(data);
 
   let html = "";
 
@@ -2164,7 +1589,7 @@ function renderHomepage(data) {
                 <div class="md:w-2/3">
                     <h1 class="text-3xl md:text-4xl font-bold mb-3">${SEASONAL_THEMES[currentSeason].name}</h1>
                     <p class="text-lg opacity-90 mb-6">${SEASONAL_THEMES[currentSeason].description}</p>
-                    <a href="#category/seasonal" class="inline-flex items-center bg-white text-${currentSeason === "winter" ? "blue" : currentSeason === "autumn" ? "amber" : currentSeason === "summer" ? "orange" : "green"}-600 px-6 py-3 rounded-lg font-bold shadow-md hover:shadow-lg transition-all transform hover:-translate-y-1">
+                    <a href="#all-categories" class="inline-flex items-center bg-white text-${currentSeason === "winter" ? "blue" : currentSeason === "autumn" ? "amber" : currentSeason === "summer" ? "orange" : "green"}-600 px-6 py-3 rounded-lg font-bold shadow-md hover:shadow-lg transition-all transform hover:-translate-y-1">
                         <i class="${SEASONAL_THEMES[currentSeason].icon} mr-2"></i>
                         Explore ${SEASONAL_THEMES[currentSeason].name}
                     </a>
@@ -2247,25 +1672,7 @@ function renderHomepage(data) {
         </div>
     </section>
     
-    <!-- Today's Pick Section -->
-    <section class="mb-12">
-        <div class="accent-panel p-6 mb-8">
-            <div class="flex flex-col md:flex-row items-center">
-                <div class="md:w-1/3 mb-4 md:mb-0 md:pr-6">
-                    <h2 class="text-2xl font-bold text-white mb-3">${window.t("homepage.daily_pick_title") || "Today's Special Pick"}</h2>
-                    <p class="text-white text-opacity-90">${window.t("homepage.daily_pick_desc") || "A new hand-selected coloring page every day. Download, print, and color!"}</p>
-
-                    <a href="#daily-pick" class="mt-4 inline-flex items-center bg-white text-primary-600 px-4 py-2 rounded-lg font-medium">
-                        ${window.t("homepage.get_today_page") || "Get Today's Page"} <i class="fas fa-download ml-2"></i>
-                    </a>
-                </div>
-                <div class="md:w-2/3 bg-white dark:bg-gray-800 p-3 rounded-lg shadow-lg">
-                    <!-- Dynamic daily pick would be generated here -->
-                    ${renderDailyPick(data)}
-                </div>
-            </div>
-        </div>
-    </section>
+    ${renderDailyPickSection(data)}
     
     <!-- Recent Additions -->
     <section class="mb-12">
@@ -2301,7 +1708,7 @@ function renderHomepage(data) {
           itemKey: key,
           seed: getDeterministicSeedFromItemKey(key), // ✅ Deterministic
         })
-      : "placeholder.png";
+      : PLACEHOLDER_IMAGE;
     delay += 50; // Stagger the API requests
 
     const escCatTitle = escapeHtml(category.title);
@@ -2376,6 +1783,7 @@ function renderHomepage(data) {
 
   return html;
 }
+// --- renderHomepage end ---
 
 // --- Newsletter form ---------------------------------------------------------
 // The newsletter form is injected via innerHTML by renderHomepage, so its
@@ -2427,6 +1835,7 @@ function wireNewsletterForm() {
   });
 }
 
+// --- renderAllCategoriesPage start ---
 // Render all categories page
 function renderAllCategoriesPage(data) {
   if (!data || !data.categories) {
@@ -2445,19 +1854,14 @@ function renderAllCategoriesPage(data) {
 
         <h1 class="text-4xl font-bold mb-4" style="color: var(--text-color);">${window.t("all_categories.title")}</h1>
         <p class="text-lg mb-8" style="color: var(--text-color); opacity: 0.8;">
-            Explore our complete collection of ${Object.keys(data.categories).length} coloring page categories. 
-            From animals and nature to fantasy and mandalas, find the perfect coloring pages for every mood and skill level.
+            Explore our complete collection of ${Object.keys(data.categories).length} coloring page categories${categoryNamesText(data)}.
         </p>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
     `;
 
-  // Sort categories alphabetically for better organization
-  const sortedCategories = Object.entries(data.categories).sort(([, a], [, b]) =>
-    a.title.localeCompare(b.title)
-  );
-
-  sortedCategories.forEach(([categoryKey, category]) => {
+  // Categories keep the order of the day's catalog
+  Object.entries(data.categories).forEach(([categoryKey, category]) => {
     // Count items in category
     const itemCount = Object.keys(category.items || {}).length;
 
@@ -2524,55 +1928,62 @@ function renderAllCategoriesPage(data) {
 
   return html;
 }
+// --- renderAllCategoriesPage end ---
 
-// --- archiveDailyPickHref start ---
-// Archive mode: the item page of the first ok subject of the newest baked day, or null.
-function archiveDailyPickHref() {
-  if (!archiveLive()) {
-    return null;
+// --- categoryNamesText start ---
+// ", from Animals to Space" style tail built from the first and last category titles
+// of the day, or "" when there are fewer than two.
+function categoryNamesText(data) {
+  const titles = Object.values(data?.categories ?? {}).map(category => category.title);
+  if (titles.length < 2) {
+    return "";
   }
-  const slot = (archiveDays[0]?.manifest?.slots ?? []).find(
-    row => row.status === "ok" && row.group && row.subjectId
-  );
-  if (!slot) {
-    return null;
-  }
-  const categoryKey = Object.keys(archiveMod.CATEGORY_GROUPS).find(
-    key =>
-      archiveMod.CATEGORY_GROUPS[key] === slot.group &&
-      (key === "seasonal" ? !!siteData?.seasonal_gallery : !!siteData?.categories?.[key])
-  );
-  if (!categoryKey) {
-    return null;
-  }
-  return buildItemHash(currentColoringStyle, categoryKey, slot.subjectId);
+  return `, from ${escapeHtml(titles[0])} to ${escapeHtml(titles[titles.length - 1])}`;
 }
-// --- archiveDailyPickHref end ---
+// --- categoryNamesText end ---
+
+// --- renderDailyPickSection start ---
+// The Today's Pick panel of the home page, or "" when the day has no pick.
+function renderDailyPickSection(data) {
+  if (!data.dailyPick) {
+    return "";
+  }
+  return `
+    <section class="mb-12">
+        <div class="accent-panel p-6 mb-8">
+            <div class="flex flex-col md:flex-row items-center">
+                <div class="md:w-1/3 mb-4 md:mb-0 md:pr-6">
+                    <h2 class="text-2xl font-bold text-white mb-3">${window.t("homepage.daily_pick_title") || "Today's Special Pick"}</h2>
+                    <p class="text-white text-opacity-90">${window.t("homepage.daily_pick_desc") || "A new hand-selected coloring page every day. Download, print, and color!"}</p>
+
+                    <a href="#daily-pick" class="mt-4 inline-flex items-center bg-white text-primary-600 px-4 py-2 rounded-lg font-medium">
+                        ${window.t("homepage.get_today_page") || "Get Today's Page"} <i class="fas fa-download ml-2"></i>
+                    </a>
+                </div>
+                <div class="md:w-2/3 bg-white dark:bg-gray-800 p-3 rounded-lg shadow-lg">
+                    ${renderDailyPick(data)}
+                </div>
+            </div>
+        </div>
+    </section>`;
+}
+// --- renderDailyPickSection end ---
 
 // --- renderDailyPick start ---
-// Generate a daily special pick
+// The day's pick: the first baked item of the day (site-model dailyPick).
 function renderDailyPick(data) {
-  // Use the daily pick from the data if available
-  const dailyPick = data.daily_pick || {};
-
-  // If no specific daily pick, create a fallback
-  const pickItem = dailyPick.item || {
-    title: "Daily Coloring Adventure",
-    description: "A delightful coloring page to brighten your day",
-  };
-
-  // Use the first spring category if seasonal_gallery exists
-  const categoryKey = data.seasonal_gallery ? "seasonal" : Object.keys(data.categories)[0];
-
-  // Generate image with a consistent seed
-  const today = new Date();
-  const seed = +`${today.getFullYear()}${today.getMonth()}${today.getDate()}`;
-  const imageUrl = getImageUrl(pickItem.description, { seed: seed });
+  const { categoryKey, itemKey } = data.dailyPick;
+  const category = data.categories[categoryKey];
+  const pickItem = category.items[itemKey];
+  const imageUrl = getImageUrl(pickItem.description, {
+    itemKey,
+    seed: getDeterministicSeed(categoryKey, itemKey),
+  });
 
   const escPickTitle = escapeHtml(pickItem.title);
   const escPickDesc = escapeHtml(pickItem.description);
-  const escDailyTitle = escapeHtml(dailyPick.title || "Today's Pick");
-  const pickHref = escapeHtml(archiveDailyPickHref() || `#category/${categoryKey}`);
+  const escDailyTitle = escapeHtml(category.title);
+  const pickHref = escapeHtml(buildItemHash(currentColoringStyle, categoryKey, itemKey));
   return `
         <div class="flex flex-col md:flex-row">
             <div class="md:w-2/3 relative">
@@ -2581,9 +1992,7 @@ function renderDailyPick(data) {
                 </div>
                 <img src="${PLACEHOLDER_IMAGE}" data-src="${imageUrl}"
                      data-prompt="${escPickDesc}"
-                     data-width="600"
-                     data-height="600"
-                     data-seed="${seed}"
+                     data-seed="${getDeterministicSeed(categoryKey, itemKey)}"
                      alt="${escPickTitle}"
                      class="w-full h-auto object-contain rounded relative z-10">
             </div>
@@ -2604,25 +2013,21 @@ function renderDailyPick(data) {
 }
 // --- renderDailyPick end ---
 
-// Render the full Today's Special Pick page
-function renderDailyPickPage(dailyPickData) {
-  const today = new Date();
-  const seed = +`${today.getFullYear()}${today.getMonth()}${today.getDate()}`;
-
-  // Use the daily pick from the data if available
-  const dailyPick = dailyPickData || {};
-
-  // If no specific daily pick, create a fallback
-  const pickItem = dailyPick.item || {
-    title: "Mystical Garden Sanctuary",
-    description:
-      "A serene garden with mystical creatures, magical flowers, and hidden pathways through an enchanted landscape",
-  };
-
-  const categoryKey = dailyPick.category || "fantasy";
-  const imageUrl = getImageUrl(pickItem.description, { seed });
+// --- renderDailyPickPage start ---
+// Render the full Today's Special Pick page. `dailyPick` is { categoryKey, itemKey }
+// from the site data; without one the page shows the empty state.
+function renderDailyPickPage(dailyPick) {
+  const category = dailyPick ? siteData?.categories?.[dailyPick.categoryKey] : null;
+  const pickItem = category?.items?.[dailyPick.itemKey];
+  if (!pickItem) {
+    return renderEmptyState();
+  }
+  const categoryKey = dailyPick.categoryKey;
+  const seed = getDeterministicSeed(categoryKey, dailyPick.itemKey);
+  const imageUrl = getImageUrl(pickItem.description, { itemKey: dailyPick.itemKey, seed });
   const escPickTitle = escapeHtml(pickItem.title);
   const escPickDesc = escapeHtml(pickItem.description);
+  const escCategoryTitle = escapeHtml(category.title);
 
   return `
         <nav aria-label="breadcrumb" class="flex items-center mb-6 mt-2 text-sm text-gray-600 py-2">
@@ -2674,7 +2079,7 @@ function renderDailyPickPage(dailyPickData) {
                     
                     <div class="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-700 rounded-lg">
                         <span class="font-medium">Category:</span>
-                        <span class="bg-primary-100 text-primary-800 px-3 py-1 rounded-full text-sm">${categoryKey.charAt(0).toUpperCase() + categoryKey.slice(1)}</span>
+                        <span class="bg-primary-100 text-primary-800 px-3 py-1 rounded-full text-sm">${escCategoryTitle}</span>
                     </div>
                     
                     <div class="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-700 rounded-lg">
@@ -2689,7 +2094,7 @@ function renderDailyPickPage(dailyPickData) {
                     </button>
 
                     <a href="#category/${categoryKey}" class="w-full bg-gray-200 hover:bg-gray-300 text-gray-800 py-3 px-6 rounded-lg font-medium flex items-center justify-center">
-                        <i class="fas fa-th-large mr-2"></i> ${window.t("daily_pick.browse_category").replace("{{category}}", categoryKey.charAt(0).toUpperCase() + categoryKey.slice(1))}
+                        <i class="fas fa-th-large mr-2"></i> ${window.t("daily_pick.browse_category").replace("{{category}}", escCategoryTitle)}
                     </a>
                 </div>
             </div>
@@ -2718,78 +2123,7 @@ function renderDailyPickPage(dailyPickData) {
         </div>
     `;
 }
-
-// Render seasonal gallery section
-// --- renderSeasonalGallery start ---
-function renderSeasonalGallery(data) {
-  // Get current season for dynamic display
-  const currentSeason = getCurrentSeason();
-  const seasonalTheme = SEASONAL_THEMES[currentSeason];
-
-  // Use seasonal_gallery from data if available
-  const seasonalGallery = data.seasonal_gallery || {
-    title: seasonalTheme.name,
-    subtitle: seasonalTheme.description,
-    description: seasonalTheme.description,
-    items: {},
-  };
-  const escGalleryTitle = escapeHtml(seasonalGallery.title);
-  const escGallerySubtitle = escapeHtml(seasonalGallery.subtitle);
-  const escGalleryDesc = escapeHtml(seasonalGallery.description);
-
-  let html = `
-        <div class="bg-gradient-to-r ${seasonalTheme.gradient} rounded-xl p-6 text-white mb-6">
-            <div class="flex items-center justify-between">
-                <div>
-                    <h2 class="text-2xl font-bold mb-2">${escGalleryTitle}</h2>
-                    <p class="text-lg opacity-90 mb-1">${escGallerySubtitle}</p>
-                    <p class="text-sm opacity-80">${escGalleryDesc}</p>
-                </div>
-                <div class="hidden md:block">
-                    <i class="${seasonalTheme.icon} text-4xl opacity-50"></i>
-                </div>
-            </div>
-        </div>
-        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-    `;
-
-  // Render seasonal gallery items (up to 12 items)
-  const items = Object.entries(seasonalGallery.items || {}).slice(0, 12);
-
-  items.forEach(([itemKey, item]) => {
-    const thumbnailUrl = getImageUrl(item.description, {
-      itemKey: itemKey,
-      seed: getDeterministicSeed("seasonal", itemKey), // match detail view's seed
-    });
-    const escItemTitle = escapeHtml(item.title);
-    const escItemDesc = escapeHtml(item.description);
-
-    html += `
-            <a href="#item/${currentColoringStyle || "classic"}/seasonal/${itemKey}" class="category-card block bg-white dark:bg-gray-800 rounded-lg shadow-md overflow-hidden hover:shadow-lg transition-all duration-300 transform hover:-translate-y-1 group">
-                <div class="relative aspect-square bg-gray-100 dark:bg-gray-700 overflow-hidden">
-                    <div class="image-loading-indicator absolute inset-0 flex items-center justify-center z-0">
-                        <div class="spinner"></div>
-                    </div>
-                    <img src="${PLACEHOLDER_IMAGE}" data-src="${thumbnailUrl}"
-                         data-prompt="${escItemDesc}"
-                         data-seed="${getDeterministicSeedFromItemKey(itemKey)}"
-                         alt="${escItemTitle}"
-                         class="w-full aspect-square object-contain group-hover:opacity-80 transition-opacity relative z-10">
-                </div>
-                <div class="p-2">
-                    <h3 class="text-xs font-medium line-clamp-2">${escItemTitle}</h3>
-                </div>
-            </a>
-        `;
-  });
-
-  html += `
-        </div>
-    `;
-
-  return html;
-}
-// --- renderSeasonalGallery end ---
+// --- renderDailyPickPage end ---
 
 // --- chipLabel start ---
 // Chip text breaks at spaces only: "&" stays glued to the word after it.
@@ -2872,10 +2206,8 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
   const categoryIcon = getCategoryIcon(categoryKey);
   const itemsPerPage = 20; // Show 20 items per page
   const archiveItemCount = Object.keys(categoryData?.items || {}).length;
-  // Archive mode lists the baked subjects only; otherwise a fixed 8 pages as requested
-  const totalPages = categoryData?.archive
-    ? Math.max(1, Math.ceil(archiveItemCount / itemsPerPage))
-    : 8;
+  // The category lists the day's items only
+  const totalPages = Math.max(1, Math.ceil(archiveItemCount / itemsPerPage));
 
   const escCatTitle = escapeHtml(categoryData.title);
   const escCatDesc = escapeHtml(categoryData.description || "");
@@ -2920,7 +2252,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                 <button onclick="sortCategory('${categoryKey}', 'az')" class="${sortBy === "az" ? "bg-primary-100 text-primary-800 dark:bg-primary-800 dark:text-primary-100" : "text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"} px-3 py-1 rounded-md text-sm transition-colors">${window.t("category.sort_az")}</button>
             </div>
             <div class="ml-auto">
-                <span class="text-gray-600 dark:text-gray-400 text-sm">${categoryData.archive ? archiveItemCount : totalPages * itemsPerPage} items across ${totalPages} ${totalPages === 1 ? "page" : "pages"}</span>
+                <span class="text-gray-600 dark:text-gray-400 text-sm">${archiveItemCount} items across ${totalPages} ${totalPages === 1 ? "page" : "pages"}</span>
             </div>
         </div>
         
@@ -3050,46 +2382,6 @@ function generateCategoryPageItems(
     originalIndex: startIndex + index,
   }));
 
-  // If we don't have enough items for this page, generate some based on existing items
-  // Archive mode lists only the baked subjects: nothing is padded in
-  if (pageItems.length < itemsPerPage && page <= 8 && !categoryData.archive) {
-    const existingCount = pageItems.length;
-    const neededCount = itemsPerPage - existingCount;
-
-    // Create variations based on existing items for missing slots
-    for (let i = 0; i < neededCount; i++) {
-      const baseIndex = i % allItems.length;
-      const [baseKey, baseItem] = allItems[baseIndex];
-
-      const variations = [
-        " with intricate patterns",
-        " in detailed style",
-        " with decorative elements",
-        " featuring elaborate designs",
-        " with artistic flourishes",
-        " in ornate style",
-        " with fine details",
-        " in vintage style",
-      ];
-
-      const variationIndex = (startIndex + existingCount + i) % variations.length;
-      const variation = variations[variationIndex];
-
-      const newKey = `${baseKey}_var_${page}_${i}`;
-      const newItem = {
-        title: `${baseItem.title} - Style ${i + 1}`,
-        description: baseItem.description + variation,
-      };
-
-      pageItems.push({
-        itemKey: newKey,
-        item: newItem,
-        page,
-        originalIndex: startIndex + existingCount + i,
-      });
-    }
-  }
-
   // Apply sorting
   switch (sortBy) {
     case "newest":
@@ -3163,10 +2455,10 @@ function renderItem(itemData, categoryKey, itemKey) {
     );
   }
 
-  const baseCategory = siteData.categories[categoryKey] ||
-    siteData.seasonal_gallery || { title: categoryKey.replace(/_/g, " "), items: {} };
-  // Archive item: previous/next and the breadcrumb follow the baked subjects
-  const category = (itemData.archive && archiveCategory(categoryKey, baseCategory)) || baseCategory;
+  const category = siteData?.categories?.[categoryKey] || {
+    title: categoryKey.replace(/_/g, " "),
+    items: {},
+  };
 
   // Stamp the item's title + description into the URL hash so the Share
   // button (which reads window.location.href) carries a self-contained
@@ -3174,56 +2466,10 @@ function renderItem(itemData, categoryKey, itemKey) {
   // snapshot. We do it before rendering so the share URL is ready.
   syncItemSnapshotToHash(itemData, category);
 
-  // Create a unique cache key for this specific item
-  const itemCacheKey = `colorverse-item-cache-${categoryKey}-${itemKey}`;
-
-  // Try to retrieve cached image generation details
-  const cachedItemData = localStorage.getItem(itemCacheKey);
-  let imageUrl, generationParams;
-
-  if (cachedItemData) {
-    try {
-      const parsedCache = JSON.parse(cachedItemData);
-      // Use cached seed and other params to regenerate the exact same image
-      generationParams = {
-        seed: parsedCache.seed,
-        width: parsedCache.width,
-        height: parsedCache.height,
-        itemKey: itemKey,
-      };
-      imageUrl = getImageUrl(itemData.description, generationParams);
-      debug.log("Using cached image generation parameters");
-    } catch (e) {
-      console.warn("Failed to parse cached item data:", e);
-      // Fallback to default image generation
-      imageUrl = getImageUrl(itemData.description, { itemKey: itemKey });
-    }
-  } else {
-    // Generate new image with deterministic seed
-    const seed = getDeterministicSeed(categoryKey, itemKey); // ✅ Consistent every visit
-    generationParams = {
-      itemKey: itemKey,
-      seed: seed,
-    };
-    imageUrl = getImageUrl(itemData.description, generationParams);
-
-    // Cache the generation parameters
-    try {
-      localStorage.setItem(
-        itemCacheKey,
-        JSON.stringify({
-          seed: generationParams.seed,
-          width: generationParams.width,
-          height: generationParams.height,
-          timestamp: Date.now(),
-        })
-      );
-    } catch (e) {
-      console.warn("Failed to cache item image details:", e);
-    }
-  }
-
-  // Archive item: the image and the style select come from the same card logic
+  // The image and the style select come from the same card logic. An item with no
+  // image in the day shows the empty placeholder.
+  const generationParams = { itemKey: itemKey, seed: getDeterministicSeed(categoryKey, itemKey) };
+  let imageUrl = getImageUrl(itemData.description, generationParams);
   const archiveCard = itemData.archive ? archiveCardInfo(categoryKey, itemKey) : null;
   if (archiveCard?.url) {
     imageUrl = archiveCard.url;
@@ -3267,8 +2513,6 @@ function renderItem(itemData, categoryKey, itemKey) {
                 </div>
                 <img id="coloring-image" src="${PLACEHOLDER_IMAGE}" data-src="${imageUrl}"
                      data-prompt="${escDesc}"
-                     data-width="${generationParams.width}"
-                     data-height="${generationParams.height}"
                      data-seed="${generationParams.seed}"
                      ${archiveCard ? `data-archive-category="${escapeHtml(categoryKey)}" data-archive-item="${escapeHtml(itemKey)}" title="${escapeHtml(archiveCard.tag || "")}"` : ""}
                      alt="Coloring page: ${escTitle}"
@@ -3545,6 +2789,7 @@ async function loadImageWithRetry(imageElement, src, abortController = null) {
   }
 }
 
+// --- toggleFavoriteFromItem start ---
 // Toggle favorite state for the current item. Called from the favorite button
 // in renderItem. Reads the item from siteData so FavoritesManager gets the
 // full payload (title, description, etc.) without us having to thread it
@@ -3563,12 +2808,7 @@ function toggleFavoriteFromItem(categoryKey, itemKey, btnEl) {
   }
 
   // Resolve the item payload from the in-memory site data.
-  let itemData = null;
-  if (categoryKey === "seasonal" && window.siteData?.seasonal_gallery?.items) {
-    itemData = window.siteData.seasonal_gallery.items[itemKey];
-  } else {
-    itemData = window.siteData?.categories?.[categoryKey]?.items?.[itemKey];
-  }
+  const itemData = window.siteData?.categories?.[categoryKey]?.items?.[itemKey];
   if (!itemData) {
     if (typeof showToast === "function") {
       showToast(
@@ -3620,6 +2860,7 @@ function toggleFavoriteFromItem(categoryKey, itemKey, btnEl) {
     );
   }
 }
+// --- toggleFavoriteFromItem end ---
 
 // Function to print the coloring page
 function printColoringPage(title) {
@@ -4243,6 +3484,7 @@ function renderDashboard() {
       mainContent.innerHTML = renderDashboardShell("error", detail);
     });
 }
+// --- updateSEO start ---
 
 function updateSEO({ type, categoryKey, category, item, itemKey, title, description } = {}) {
   const seo = window.SEOManager;
@@ -4264,8 +3506,12 @@ function updateSEO({ type, categoryKey, category, item, itemKey, title, descript
     }
   } else if (type === "collection") {
     seoTitle = "All Coloring Page Categories";
-    seoDescription =
-      "Browse all coloring page categories on ColorVerse — animals, fantasy, mandalas, and more.";
+    const titles = Object.values(siteData?.categories ?? {})
+      .slice(0, 3)
+      .map(category => category.title);
+    seoDescription = titles.length
+      ? `Browse all coloring page categories on ColorVerse — ${titles.join(", ")}, and more.`
+      : seoDescription;
     if (siteData?.categories) {
       schemas.push(seo.generateCollectionSchema(siteData.categories));
     }
@@ -4316,6 +3562,7 @@ function updateSEO({ type, categoryKey, category, item, itemKey, title, descript
     );
   }
 }
+// --- updateSEO end ---
 
 // --- Search Page ---
 
@@ -4356,10 +3603,10 @@ function renderSearchPage(query) {
             <h2 class="text-2xl font-semibold text-gray-600 dark:text-gray-300 mb-2">${window.t("search.searching_title")}</h2>
             <p class="text-gray-500 dark:text-gray-400 mb-6">${window.t("search.searching_desc")}</p>
             <div class="flex flex-wrap justify-center gap-2">
-                ${["animals", "fantasy", "mandalas", "space", "dinosaurs", "flowers"]
+                ${(window.SearchManager?.suggestedTerms?.() ?? [])
                   .map(
                     term => `
-                    <a href="#search?q=${encodeURIComponent(term)}" class="bg-primary-100 hover:bg-primary-200 text-primary-800 dark:bg-primary-900 dark:text-primary-100 px-4 py-2 rounded-full transition-colors">${term}</a>
+                    <a href="#search?q=${encodeURIComponent(term)}" class="bg-primary-100 hover:bg-primary-200 text-primary-800 dark:bg-primary-900 dark:text-primary-100 px-4 py-2 rounded-full transition-colors">${escapeHtml(term)}</a>
                     `
                   )
                   .join("")}
@@ -4491,6 +3738,21 @@ function renderSkeletonGrid(hash) {
   return `<div class="${gridClass} px-4 py-6">${cards}</div>`;
 }
 
+// --- isDataRoute start ---
+// Routes that render from the site data (the day's catalog).
+function isDataRoute(hash) {
+  return (
+    hash === "#" ||
+    hash === "#/" ||
+    hash === "#all-categories" ||
+    hash === "#daily-pick" ||
+    hash.startsWith("#category/") ||
+    hash.startsWith("#item/") ||
+    hash.startsWith("#search")
+  );
+}
+// --- isDataRoute end ---
+
 // --- handleRouteChange start ---
 function handleRouteChange() {
   cancelImagePreview();
@@ -4532,8 +3794,19 @@ function handleRouteChange() {
       if (window.analytics && typeof window.analytics.trackPageView === "function") {
         window.analytics.trackPageView(hash);
       }
+      if (!siteData && isDataRoute(hash)) {
+        // No valid archive day: one short message instead of a page
+        mainContent.innerHTML = renderEmptyState();
+        mainContent.classList.remove("hidden");
+        updateSEO({
+          type: "static",
+          title: "ColorVerse",
+          description: "New coloring pages are being prepared.",
+        });
+        return;
+      }
       if (hash === "#" || hash === "#/") {
-        mainContent.innerHTML = renderHomepage(archiveSiteData(siteData));
+        mainContent.innerHTML = renderHomepage(siteData);
         mainContent.classList.remove("hidden");
         updateSEO({ type: "home" });
         // Attach the newsletter submit listener synchronously — the render
@@ -4548,28 +3821,9 @@ function handleRouteChange() {
         const currentPage = parseInt(urlParams.get("page")) || 1;
         const sortBy = urlParams.get("sort") || "popular";
 
-        // Handle seasonal category specially
-        if (categoryKey === "seasonal" && siteData.seasonal_gallery) {
-          // Create a temporary category structure for seasonal content
-          const seasonalCategory = {
-            title: siteData.seasonal_gallery.title,
-            description: siteData.seasonal_gallery.description,
-            items: siteData.seasonal_gallery.items,
-          };
-          mainContent.innerHTML = renderCategory(
-            archiveCategory(categoryKey, seasonalCategory) ?? seasonalCategory,
-            categoryKey,
-            currentPage,
-            sortBy
-          );
-          updateSEO({ type: "category", categoryKey, category: seasonalCategory });
-        } else {
-          // Use progressive loading for regular categories
-          renderCategoryWithProgressiveLoading(categoryKey, currentPage, sortBy);
-          updateSEO({ type: "category", categoryKey, category: siteData.categories[categoryKey] });
-          return; // Exit early since renderCategoryWithProgressiveLoading handles everything
-        }
-        mainContent.classList.remove("hidden");
+        renderCategoryPage(categoryKey, currentPage, sortBy);
+        updateSEO({ type: "category", categoryKey, category: siteData.categories[categoryKey] });
+        // renderCategoryPage fills the page itself
       } else if (hash.startsWith("#item/")) {
         // URL format: #item/<styleKey>/<categoryKey>/<itemKey>?t=<b64>&d=<b64>&cat=<b64>
         // Legacy format: #item/<categoryKey>/<itemKey>?style=<styleKey>&...
@@ -4612,34 +3866,10 @@ function handleRouteChange() {
             }
           }
 
-          let itemData = null;
-          let categoryData = null;
-
-          // Archive mode: an item key that is a baked subject of the category is an archive item
-          const archiveBase = archiveLive()
-            ? archiveCategory(
-                categoryKey,
-                siteData?.categories?.[categoryKey] ||
-                  (categoryKey === "seasonal" ? siteData?.seasonal_gallery : null)
-              )
-            : null;
-          const archiveItem = archiveBase?.items?.[itemKey] ?? null;
-
-          // Check if it's a seasonal item
-          if (archiveItem) {
-            itemData = archiveItem;
-            categoryData = archiveBase;
-          } else if (categoryKey === "seasonal" && siteData?.seasonal_gallery?.items?.[itemKey]) {
-            itemData = siteData.seasonal_gallery.items[itemKey];
-            categoryData = {
-              title: siteData.seasonal_gallery.title,
-              items: siteData.seasonal_gallery.items,
-            };
-          } else {
-            // Regular category item
-            categoryData = siteData?.categories?.[categoryKey];
-            itemData = categoryData?.items?.[itemKey];
-          }
+          // The item and its category come from the day's site data.
+          let categoryData = siteData?.categories?.[categoryKey] ?? null;
+          let itemData = categoryData?.items?.[itemKey] ?? null;
+          const archiveItem = itemData?.archive ? itemData : null;
 
           // Fall back to / augment with the snapshot encoded in the URL.
           // This keeps shared links working across catalog regenerations:
@@ -4728,14 +3958,17 @@ function handleRouteChange() {
         });
       } else if (hash === "#daily-pick") {
         // Handle Today's Special Pick page
-        const dailyPickData = siteData.daily_pick || {};
-        mainContent.innerHTML = renderDailyPickPage(dailyPickData);
+        const dailyPick = siteData.dailyPick;
+        const pickItem = dailyPick
+          ? siteData.categories[dailyPick.categoryKey]?.items?.[dailyPick.itemKey]
+          : null;
+        mainContent.innerHTML = renderDailyPickPage(dailyPick);
         mainContent.classList.remove("hidden");
         updateSEO({
           type: "item",
-          categoryKey: "daily-pick",
-          item: dailyPickData,
-          itemKey: "daily-pick",
+          categoryKey: dailyPick?.categoryKey,
+          item: pickItem,
+          itemKey: dailyPick?.itemKey,
         });
       } else if (hash === "#donate") {
         mainContent.innerHTML = `
@@ -4867,7 +4100,7 @@ function handleRouteChange() {
         });
       } else if (hash === "#all-categories") {
         // Show all categories page
-        mainContent.innerHTML = renderAllCategoriesPage(archiveSiteData(siteData));
+        mainContent.innerHTML = renderAllCategoriesPage(siteData);
         mainContent.classList.remove("hidden");
         updateSEO({ type: "collection" });
       } else if (hash === "#favorites") {
@@ -5009,1485 +4242,97 @@ function handleRouteChange() {
 }
 // --- handleRouteChange end ---
 
-// --- AI Data Generation ---
+// --- Site data (the day's catalog.json and manifest.json) ---
 
-// Check if we need to refresh the cache
-function shouldRefreshCache() {
-  // First check if we have cached data at all
-  const cachedData = localStorage.getItem(CACHE_KEY_SITE_DATA);
-  if (!cachedData) {
-    return true;
-  }
-
-  // Check if cached data has the expected structure with 25 categories
+// --- loadSiteData start ---
+// The one data source of the page: the newest valid archive day. Its catalog.json and
+// manifest.json are loaded by src/services/dailySet.js and turned into the site data
+// the renderers use by buildSiteData() (src/shared/site-model.js). When the archive has
+// no valid day, siteData stays null and every data route shows the empty state.
+async function loadSiteData() {
+  showLoading(true);
+  siteData = null;
+  archiveDays = null;
   try {
-    const parsedData = JSON.parse(cachedData);
-    const categoryCount = Object.keys(parsedData.categories || {}).length;
-
-    // If we don't have all 25 categories, force refresh — but only if the
-    // cache is also expired (handled below). A partial cache is better than
-    // no cache, so we keep it as a fallback even with fewer categories.
-    if (categoryCount < 25) {
-      debug.log(
-        `Cached data has only ${categoryCount} categories (expected 25) — will refresh in background`
-      );
-    }
-
-    // Check if categories have proper item structure with title/description
-    let hasProperStructure = true;
-    for (const [catKey, category] of Object.entries(parsedData.categories || {})) {
-      const items = Object.values(category.items || {});
-      if (items.length === 0) {
-        hasProperStructure = false;
-        break;
-      }
-
-      // Check if first item has proper structure
-      const firstItem = items[0];
-      if (!firstItem || !firstItem.title || !firstItem.description) {
-        debug.log(`Category ${catKey} has improper item structure, forcing refresh`);
-        hasProperStructure = false;
-        break;
-      }
-    }
-
-    if (!hasProperStructure) {
-      debug.log("Cached data has structural issues — will try worker, fall back to cache");
-      // Don't force refresh — let the timestamp check decide. A partial
-      // cache with some broken categories is still usable as a fallback.
-    }
-  } catch (e) {
-    debug.log("Error parsing cached data, forcing refresh");
-    return true;
-  }
-
-  // If we have good data, check timestamp
-  const timestamp = localStorage.getItem(CACHE_KEY_TIMESTAMP);
-  if (!timestamp) {
-    return true;
-  }
-
-  const cacheTime = new Date(parseInt(timestamp));
-  const now = new Date();
-
-  // Calculate expiration time based on environment
-  let refreshInterval;
-  if (DEBUG_MODE) {
-    // Dev mode: Refresh every 10 minutes
-    refreshInterval = CACHE_DURATION.DEV_MINUTES * 60 * 1000;
-    debug.log(`Dev mode: Cache refresh interval is ${CACHE_DURATION.DEV_MINUTES} minutes`);
-  } else {
-    // Production mode: Refresh 4 times a day (every 6 hours)
-    refreshInterval = CACHE_DURATION.HOURS * 60 * 60 * 1000;
-  }
-
-  // Check if we've exceeded our refresh interval
-  return now.getTime() - cacheTime.getTime() > refreshInterval;
-}
-
-async function generateSiteData() {
-  debug.log("Initializing site data...");
-  showLoading(true); // Ensure loading is shown during generation
-
-  // --- Cache-first: serve from localStorage if valid (not expired) ---
-  // This prevents content from changing on every reload when the cache is still fresh.
-  const validCachedData = loadFromCache();
-  const needsRefresh = shouldRefreshCache();
-
-  if (validCachedData && !needsRefresh) {
-    debug.log("Loading site data from cache...");
-    siteData = validCachedData;
-
-    // Load cached image URLs if available
-    try {
-      const cachedImageUrls = localStorage.getItem(CACHE_KEY_IMAGE_URLS);
-      if (cachedImageUrls) {
-        const urlMap = JSON.parse(cachedImageUrls);
-        for (const [key, value] of Object.entries(urlMap)) {
-          imageUrlCache.set(key, value);
-        }
-        debug.log(`Loaded ${imageUrlCache.size} cached image URLs`);
-      }
-    } catch (e) {
-      console.warn("Failed to load cached image URLs:", e);
-    }
-
+    archiveMod = await import("./services/dailySet.js?v=4");
+  } catch (err) {
+    console.warn("[archive] module not loaded:", err);
     showLoading(false);
-    return validCachedData;
-  }
-
-  // --- Worker-centric mode: fetch catalog from the content-api /catalog route ---
-  // Only reached when cache is missing or expired. The response body is the
-  // same site-data.json shape, so downstream code is unchanged. Falls back to
-  // the legacy DATA_URL route on 503 / network error / empty CONTENT_API_URL.
-  if (WORKER_IMAGE_MODE) {
-    debug.log("[WorkerMode] Loading catalog from content-api /catalog route...");
-    const catalogData = await fetchWorkerCatalog("");
-    if (catalogData) {
-      siteData = catalogData;
-      staticImageMap = buildStaticImageMap(catalogData);
-      saveToCache(catalogData);
-      debug.log(
-        `[WorkerMode] Loaded ${Object.keys(catalogData.categories || {}).length} categories from /catalog`
-      );
-      showLoading(false);
-      return catalogData;
-    }
-    console.warn("[WorkerMode] Catalog fetch failed, falling back to legacy data route");
-  }
-
-  // --- Static mode: load pre-generated data from JSON ---
-  if (STATIC_MODE) {
-    debug.log("[Static] Loading pre-generated site data...");
-    try {
-      const response = await fetch(STATIC_DATA_URL);
-      if (!response.ok) {
-        throw new Error(`Failed to load ${STATIC_DATA_URL}: ${response.status}`);
-      }
-      const data = await response.json();
-      siteData = data;
-      staticImageMap = buildStaticImageMap(data);
-      debug.log(
-        `[Static] Loaded ${Object.keys(data.categories || {}).length} categories, ${staticImageMap.size} images`
-      );
-      showLoading(false);
-      return data;
-    } catch (err) {
-      console.error("[Static] Failed to load site-data.json:", err);
-      // Fall through to live generation as fallback
-    }
-  }
-
-  // If we have cached data (even if stale/expired), use it as a last-resort fallback
-  // before attempting fresh generation. This keeps content stable between reloads.
-  if (validCachedData) {
-    debug.log("Serving stale cache while refresh is needed...");
-    siteData = validCachedData;
-    showLoading(false);
-    return validCachedData;
-  }
-
-  // If we have cached data but need a refresh, use the cached data first
-  // and update in the background
-  if (validCachedData && needsRefresh) {
-    debug.log("Using cached data while refreshing in background...");
-    siteData = validCachedData;
-    showLoading(false);
-
-    // Start a background refresh
-    setTimeout(() => {
-      fetchFreshData()
-        .then(newData => {
-          if (newData) {
-            debug.log("Background refresh complete");
-            siteData = newData;
-            saveToCache(newData);
-            // Don't force a page reload here, let natural navigation handle it
-          }
-        })
-        .catch(err => {
-          console.warn("Background refresh failed:", err);
-          // Continue using the cached data
-        });
-    }, 100);
-
-    return validCachedData;
-  }
-
-  debug.log("Cache invalid or not found, generating front page data first...");
-  return fetchFrontPageData();
-}
-
-// Progressive loading state
-const categoryLoadingState = {
-  isComplete: false,
-  loadedCategories: new Set(),
-  loadingPromises: new Map(),
-  frontPageDataOnly: false,
-};
-
-// Keep each response small enough for the content worker's 30-second deadline.
-const CATEGORY_EXPANSION_SIZE = 12;
-const CATEGORY_TARGET_SIZE = 160;
-
-const FRONT_PAGE_SAMPLE_ITEMS = {
-  animals: `{ "sample_item": { "title": "Majestic Mountain Eagle", "description": "A detailed animal coloring page" } } }`,
-  fantasy: `{ "sample_item": { "title": "Enchanted Forest Dragon", "description": "A detailed fantasy coloring page" } } }`,
-  mandalas: `{ "sample_item": { "title": "Cosmic Flower Mandala", "description": "A detailed mandala coloring page" } } }`,
-  vehicles: `{ "sample_item": { "title": "Vintage Racing Speedster", "description": "A detailed vehicle coloring page" } } }`,
-  nature: `{ "sample_item": { "title": "Sunset Forest Clearing", "description": "A detailed nature coloring page" } } }`,
-  food: `{ "sample_item": { "title": "Gourmet Pizza Delight", "description": "A detailed food coloring page" } } }`,
-  space: `{ "sample_item": { "title": "Galactic Space Station", "description": "A detailed space coloring page" } } }`,
-  abstract: `{ "sample_item": { "title": "Flowing Energy Patterns", "description": "A detailed abstract coloring page" } } }`,
-  flowers: `{ "sample_item": { "title": "Rose Garden Paradise", "description": "A detailed flower coloring page" } } }`,
-  ocean: `{ "sample_item": { "title": "Coral Reef Adventure", "description": "A detailed ocean coloring page" } } }`,
-  dinosaurs: `{ "sample_item": { "title": "T-Rex Jungle Hunter", "description": "A detailed dinosaur coloring page" } } }`,
-  mythical: `{ "sample_item": { "title": "Phoenix Fire Dancer", "description": "A detailed mythical creature coloring page" } } }`,
-  birds: `{ "sample_item": { "title": "Peacock Feather Glory", "description": "A detailed bird coloring page" } } }`,
-  architecture: `{ "sample_item": { "title": "Gothic Cathedral Spires", "description": "A detailed architecture coloring page" } } }`,
-  sports: `{ "sample_item": { "title": "Soccer Championship Match", "description": "A detailed sports coloring page" } } }`,
-  memes: `{ "sample_item": { "title": "Viral Cat Sensation", "description": "A detailed meme coloring page" } } }`,
-  adult_zen: `{ "sample_item": { "title": "Wine Cellar Meditation", "description": "A detailed zen coloring page" } } }`,
-  spicy_bold: `{ "sample_item": { "title": "Skull Rock Anthem", "description": "A detailed bold coloring page" } } }`,
-  children_characters: `{ "sample_item": { "title": "Happy Teddy Bear Picnic", "description": "A detailed children's character coloring page" } } }`,
-  vintage_retro: `{ "sample_item": { "title": "1950s Diner Dreams", "description": "A detailed vintage coloring page" } } }`,
-  gaming_tech: `{ "sample_item": { "title": "Cyber Robot Guardian", "description": "A detailed gaming coloring page" } } }`,
-  holidays: `{ "sample_item": { "title": "Christmas Morning Magic", "description": "A detailed holiday coloring page" } } }`,
-  music_dance: `{ "sample_item": { "title": "Jazz Orchestra Night", "description": "A detailed music coloring page" } } }`,
-  steampunk: `{ "sample_item": { "title": "Clockwork Airship Captain", "description": "A detailed steampunk coloring page" } } }`,
-  tribal_ethnic: `{ "sample_item": { "title": "Aztec Sun Ceremony", "description": "A detailed tribal coloring page" } } }`,
-};
-
-// --- categoryPromptLine start ---
-// One category line of the front page prompt: title, description and keywords come from CATEGORIES.
-function categoryPromptLine(key) {
-  const category = CATEGORIES.find(entry => entry.key === key);
-  return `    ${JSON.stringify(key)}: { "title": ${JSON.stringify(category.title)}, "description": ${JSON.stringify(category.description)}, "keywords": ${JSON.stringify(category.keywords).replace(/","/g, '", "')}, "items": ${FRONT_PAGE_SAMPLE_ITEMS[key]} }`;
-}
-// --- categoryPromptLine end ---
-
-// Generate just the front page data (brand, seasonal, and basic category info)
-// --- fetchFrontPageData start ---
-async function fetchFrontPageData() {
-  const currentSeason = getCurrentSeason();
-  const seasonalTheme = SEASONAL_THEMES[currentSeason];
-
-  // Define the 25 categories with just basic info for the front page
-  const categoryList = [...CONTENT_CATEGORY_KEYS];
-
-  const prompt = `
-Generate front page data for 'ColorVerse', a free coloring page website.
-The output MUST be a valid JSON object with this EXACT structure:
-{
-  "brand": {
-    "name": "ColorVerse",
-    "vision": "A short, inspiring vision statement for the ColorVerse brand."
-  },
-  "seasonal_gallery": {
-    "title": "${seasonalTheme.name}",
-    "subtitle": "${seasonalTheme.description}",
-    "description": "${seasonalTheme.description}",
-    "items": {
-      "seasonal_item_1": { "title": "Unique ${currentSeason} Title 1", "description": "Detailed description for ${currentSeason} themed coloring page 1" },
-      "seasonal_item_2": { "title": "Unique ${currentSeason} Title 2", "description": "Detailed description for ${currentSeason} themed coloring page 2" },
-      "seasonal_item_3": { "title": "Unique ${currentSeason} Title 3", "description": "Detailed description for ${currentSeason} themed coloring page 3" },
-      "seasonal_item_4": { "title": "Unique ${currentSeason} Title 4", "description": "Detailed description for ${currentSeason} themed coloring page 4" },
-      "seasonal_item_5": { "title": "Unique ${currentSeason} Title 5", "description": "Detailed description for ${currentSeason} themed coloring page 5" },
-      "seasonal_item_6": { "title": "Unique ${currentSeason} Title 6", "description": "Detailed description for ${currentSeason} themed coloring page 6" },
-      "seasonal_item_7": { "title": "Unique ${currentSeason} Title 7", "description": "Detailed description for ${currentSeason} themed coloring page 7" },
-      "seasonal_item_8": { "title": "Unique ${currentSeason} Title 8", "description": "Detailed description for ${currentSeason} themed coloring page 8" },
-      "seasonal_item_9": { "title": "Unique ${currentSeason} Title 9", "description": "Detailed description for ${currentSeason} themed coloring page 9" },
-      "seasonal_item_10": { "title": "Unique ${currentSeason} Title 10", "description": "Detailed description for ${currentSeason} themed coloring page 10" },
-      "seasonal_item_11": { "title": "Unique ${currentSeason} Title 11", "description": "Detailed description for ${currentSeason} themed coloring page 11" },
-      "seasonal_item_12": { "title": "Unique ${currentSeason} Title 12", "description": "Detailed description for ${currentSeason} themed coloring page 12" }
-    }
-  },
-  "categories": {
-${CONTENT_CATEGORY_KEYS.map(key => categoryPromptLine(key)).join(",\n")}
-  }
-}
-// --- fetchFrontPageData end ---
-
-Focus on ${seasonalTheme.prompt} themes for seasonal items.
-Examples: ${
-    currentSeason === "spring"
-      ? "cherry blossoms, Easter, baby animals, garden flowers, rain showers"
-      : currentSeason === "summer"
-        ? "beaches, pools, ice cream, camping, outdoor activities"
-        : currentSeason === "autumn"
-          ? "Halloween, harvest, falling leaves, pumpkins, cozy scenes"
-          : "Christmas, snow, winter sports, hot cocoa, holiday celebrations"
-  }
-
-CRITICAL TITLE REQUIREMENTS:
-- ALL seasonal item titles must be unique, creative, and evocative
-- NO generic patterns like "Seasonal Item Title X" or "Sample X"
-- Use descriptive adjectives + specific nouns that evoke the actual coloring page
-- Each title should paint a vivid picture of what someone would color
-- Make titles engaging and specific to the ${currentSeason} theme
-
-Examples of GOOD titles for ${currentSeason}:
-- "Snowflake Ballet Dancer" (winter)
-- "Autumn Harvest Festival" (fall)
-- "Cherry Blossom Garden" (spring)
-- "Beach Sandcastle Adventure" (summer)
-
-Examples of BAD titles (NEVER use these patterns):
-- "Seasonal Item Title 1"
-- "Sample ${currentSeason}"
-- "Unique ${currentSeason} Title X"
-- Any generic numbered pattern
-
-Create 12 unique, engaging titles that capture the magic of ${currentSeason} coloring pages.
-
-Output ONLY the JSON object, no explanations.`;
-
-  try {
-    debug.log("Generating front page data...");
-    showToast("Loading homepage content...", "info", 3000);
-
-    const frontPageData = await callAIAPI(prompt);
-
-    // Mark as front page only
-    categoryLoadingState.frontPageDataOnly = true;
-    categoryLoadingState.isComplete = false;
-    categoryLoadingState.loadedCategories.clear();
-
-    siteData = frontPageData;
-    showLoading(false);
-
-    // Start loading full categories in background
-    setTimeout(() => {
-      loadCategoriesInBackground();
-    }, 1000);
-
-    return frontPageData;
-  } catch (error) {
-    console.error("Failed to generate front page data:", error);
-    showToast("Failed to load content. Using sample data.", "error");
-
-    const sampleData = getSampleSiteData();
-    siteData = sampleData;
-    showLoading(false);
-    return sampleData;
-  }
-}
-
-// Load individual categories in the background
-// --- loadCategoriesInBackground start ---
-async function loadCategoriesInBackground() {
-  const categoryList = [...CONTENT_CATEGORY_KEYS];
-
-  debug.log("Starting parallel category loading (concurrency: 2)...");
-  showToast("Loading additional categories in parallel...", "info", 2000);
-
-  let loadedCount = 0;
-  const failedCategories = [];
-  const totalCategories = categoryList.length;
-  const CONCURRENCY_LIMIT = 2; // Conservative parallel loading (Q3-A)
-
-  // Load categories in parallel batches of 2
-  for (let i = 0; i < categoryList.length; i += CONCURRENCY_LIMIT) {
-    const batch = categoryList.slice(i, i + CONCURRENCY_LIMIT);
-    debug.log(`Loading batch ${Math.ceil(i / CONCURRENCY_LIMIT) + 1}: ${batch.join(", ")}`);
-
-    try {
-      // Load 2 categories in PARALLEL (75-80% faster!)
-      await Promise.all(
-        batch.map(async categoryKey => {
-          try {
-            await loadSingleCategory(categoryKey);
-            loadedCount++;
-
-            const progress = Math.round((loadedCount / totalCategories) * 100);
-            console.log(
-              `✅ ${categoryKey} loaded (${loadedCount}/${totalCategories} - ${progress}%)`
-            );
-
-            if (loadedCount % 5 === 0) {
-              showToast(
-                `Loaded ${loadedCount}/${totalCategories} categories (${progress}%)`,
-                "info",
-                2000
-              );
-            }
-          } catch (error) {
-            failedCategories.push(categoryKey);
-            console.error(`❌ Failed to load ${categoryKey}:`, error);
-          }
-        })
-      );
-
-      // Short delay between batches (2 seconds instead of 5)
-      if (i + CONCURRENCY_LIMIT < categoryList.length) {
-        debug.log("Waiting 2 seconds before next batch...");
-        await new Promise(resolve => setTimeout(resolve, 2000));
-      }
-    } catch (error) {
-      console.error(`❌ Batch ${Math.ceil(i / CONCURRENCY_LIMIT) + 1} failed:`, error);
-
-      // Slightly longer delay after batch failure
-      if (i + CONCURRENCY_LIMIT < categoryList.length) {
-        debug.log("Waiting 3 seconds after batch error...");
-        await new Promise(resolve => setTimeout(resolve, 3000));
-      }
-    }
-  }
-
-  // Mark as complete
-  categoryLoadingState.isComplete = failedCategories.length === 0;
-  categoryLoadingState.frontPageDataOnly = loadedCount === 0;
-
-  if (failedCategories.length > 0) {
-    showToast(
-      `Loaded ${loadedCount}/${totalCategories} categories. ${failedCategories.length} failed; existing pages remain available. Open a category to retry.`,
-      "warning",
-      5000
-    );
-  } else {
-    showToast("All categories loaded successfully!", "success", 3000);
-  }
-  return { loadedCount, totalCategories, failedCategories };
-}
-// --- loadCategoriesInBackground end ---
-
-// Reach the full category size using bounded batches, preserving existing pages.
-async function loadSingleCategory(categoryKey) {
-  // Check if already loaded or loading
-  if (categoryLoadingState.loadedCategories.has(categoryKey)) {
-    return siteData.categories[categoryKey];
-  }
-
-  if (categoryLoadingState.loadingPromises.has(categoryKey)) {
-    return categoryLoadingState.loadingPromises.get(categoryKey);
-  }
-
-  const categoryInfo = getCategoryInfo(categoryKey);
-  if (!categoryInfo) {
-    throw new Error(`Unknown category: ${categoryKey}`);
-  }
-
-  const existingCategory = siteData?.categories?.[categoryKey];
-  const existingItems = existingCategory?.items || {};
-  const loadingPromise = (async () => {
-    try {
-      const mergedItems = { ...existingItems };
-      while (Object.keys(mergedItems).length < CATEGORY_TARGET_SIZE) {
-        const batchSize = Math.min(
-          CATEGORY_EXPANSION_SIZE,
-          CATEGORY_TARGET_SIZE - Object.keys(mergedItems).length
-        );
-        const existingTitles = Object.values(mergedItems).map(item => item.title);
-        const prompt = `
-Generate ${batchSize} additional coloring pages for "${categoryKey}" in ColorVerse.
-Output MUST be a valid JSON object with this EXACT structure:
-{
-  "title": "${categoryInfo.title}",
-  "description": "${categoryInfo.description}",
-  "keywords": ${JSON.stringify(categoryInfo.keywords)},
-  "items": {
-    "${categoryKey}_item_1": { "title": "Majestic Mountain Eagle", "description": "An eagle perched above a mountain valley, in black-and-white line art." }
-  }
-}
-
-Create exactly ${batchSize} unique items for ${categoryKey}, keyed "${categoryKey}_item_1" through "${categoryKey}_item_${batchSize}".
-Each item MUST have both "title" and "description" properties.
-Keep each description under 40 words. Do not repeat these existing titles: ${JSON.stringify(existingTitles)}.
-
-CRITICAL REQUIREMENTS FOR TITLES:
-- Each title MUST be unique, creative, and specific to the actual coloring page content
-- NEVER use generic words like "Sample", "Item", "Title", or category names as prefixes
-- Examples of GOOD titles: "Majestic Mountain Eagle", "Enchanted Forest Dragon", "Victorian Steam Locomotive", "Delicate Rose Garden"
-- Examples of BAD titles: "Sample Animal", "Item Title 1", "Steampunk Page", "Fantasy Design"
-- Titles should evoke the specific subject and mood of the coloring page
-- Use descriptive adjectives and specific nouns that paint a clear picture
-
-Item descriptions MUST be detailed enough for AI image generation of black and white line art coloring pages.
-Include variety in complexity levels - some simple for beginners, some complex for advanced colorists.
-${categoryInfo.specialInstructions || ""}
-
-Output ONLY the JSON object, no explanations.`;
-
-        debug.log(`Loading category: ${categoryKey}`);
-        const generated = await callAIAPI(prompt);
-        const items = generated?.items;
-        if (
-          !items ||
-          Array.isArray(items) ||
-          typeof items !== "object" ||
-          Object.keys(items).length !== batchSize
-        ) {
-          throw new Error(`Invalid ${categoryKey} expansion: expected ${batchSize} items`);
-        }
-        const titles = new Set(existingTitles.map(title => String(title).trim().toLowerCase()));
-        for (const item of Object.values(items)) {
-          if (
-            !item ||
-            typeof item.title !== "string" ||
-            !item.title.trim() ||
-            typeof item.description !== "string" ||
-            !item.description.trim() ||
-            titles.has(item.title.trim().toLowerCase())
-          ) {
-            throw new Error(`Invalid ${categoryKey} expansion: missing content or duplicate title`);
-          }
-          titles.add(item.title.trim().toLowerCase());
-        }
-
-        let nextIndex = 1;
-        for (const item of Object.values(items)) {
-          while (mergedItems[`${categoryKey}_item_${nextIndex}`]) {
-            nextIndex++;
-          }
-          const key = `${categoryKey}_item_${nextIndex++}`;
-          mergedItems[key] = { ...item, key };
-        }
-      }
-      const categoryData = {
-        ...categoryInfo,
-        ...existingCategory,
-        items: mergedItems,
-      };
-      delete categoryData.specialInstructions;
-      siteData.categories[categoryKey] = categoryData;
-      categoryLoadingState.loadedCategories.add(categoryKey);
-      saveToCache({
-        ...siteData,
-        expandedCategories: [...categoryLoadingState.loadedCategories],
-      });
-      return categoryData;
-    } catch (error) {
-      console.error(`Failed to load category ${categoryKey}:`, error);
-      throw error;
-    } finally {
-      categoryLoadingState.loadingPromises.delete(categoryKey);
-    }
-  })();
-
-  categoryLoadingState.loadingPromises.set(categoryKey, loadingPromise);
-  return loadingPromise;
-}
-
-// --- getCategoryInfo start ---
-// Get category information for generation (from CATEGORIES). Returns null for an unknown key.
-function getCategoryInfo(categoryKey) {
-  const category = CATEGORIES.find(entry => entry.key === categoryKey && !entry.pseudo);
-  if (!category) {
     return null;
   }
-  return {
-    title: category.title,
-    description: category.description,
-    keywords: category.keywords,
-    specialInstructions: category.instructions,
-  };
+  const day = await archiveMod.loadArchiveDay();
+  const data = day ? archiveMod.buildSiteData(day) : null;
+  if (data) {
+    archiveDays = [day];
+    siteData = data;
+    imageUrlCache.clear();
+    // Earlier days feed the L3 rung of the image ladder; they arrive in the background.
+    archiveMod.loadHistory(day.date).then(history => {
+      archiveDays = [day, ...history];
+    });
+  }
+  showLoading(false);
+  return siteData;
 }
-// --- getCategoryInfo end ---
+// --- loadSiteData end ---
 
-// --- Multi-provider AI configuration loaded from src/modules/aiProviders.js ---
+// --- renderEmptyState start ---
+// Shown on every data route while there is no valid archive day.
+function renderEmptyState() {
+  return `
+    <section class="text-center py-16" data-empty-state>
+      <i class="fas fa-palette text-5xl text-gray-300 mb-4" aria-hidden="true"></i>
+      <h1 class="text-2xl font-semibold mb-3">No coloring pages yet</h1>
+      <p role="status">New coloring pages are being prepared. Please check back soon.</p>
+    </section>`;
+}
+// --- renderEmptyState end ---
 
-// --- renderCategoryWithProgressiveLoading start ---
-async function renderCategoryWithProgressiveLoading(
-  categoryKey,
-  currentPage = 1,
-  sortBy = "popular"
-) {
-  console.log(
-    "Rendering category with progressive loading:",
-    categoryKey,
-    "Page:",
-    currentPage,
-    "Sort:",
-    sortBy
-  );
+// --- renderFooterCategories start ---
+// The footer category links come from the day, the first three categories in order.
+function renderFooterCategories() {
+  const list = document.getElementById("footer-categories");
+  if (!list) {
+    return;
+  }
+  const keys = siteData ? archiveMod.orderedCategoryKeys(siteData).slice(0, 3) : [];
+  list.innerHTML = keys
+    .map(
+      key =>
+        `<li><a href="#category/${encodeURIComponent(key)}" class="hover:text-primary-300 transition-colors">${escapeHtml(siteData.categories[key].title)}</a></li>`
+    )
+    .join("");
+}
+// --- renderFooterCategories end ---
 
+// --- renderCategoryPage start ---
+// Category route: the category and its items come from siteData. An unknown category
+// shows the not-found message.
+function renderCategoryPage(categoryKey, currentPage = 1, sortBy = "popular") {
   // Cancel any pending image loads from previous category
   if (window.imageLoadQueue) {
-    const canceledCount = window.imageLoadQueue.cancelAll();
-    if (canceledCount > 0) {
-      console.log(
-        `[Category Loading] Canceled ${canceledCount} pending image downloads for new category`
-      );
-    }
+    window.imageLoadQueue.cancelAll();
   }
 
-  try {
-    // Show loading state first
-    mainContent.innerHTML = `
-            <div class="text-center py-8">
-                <div class="spinner inline-block mr-2"></div>
-                <span>${window.t("category.loading") || "Loading category..."}</span>
-            </div>
-        `;
-
-    // Ensure category is loaded. Archive mode: a category with no bake group is hidden
-    // (not loaded, not rendered); the others list their baked subjects.
-    const hiddenByArchive = archiveLive() && !archiveMod.hasArchiveGroup(categoryKey);
-    let categoryData = hiddenByArchive ? null : await ensureCategoryLoaded(categoryKey);
-    let archiveHidden = hiddenByArchive;
-    if (categoryData && archiveLive()) {
-      categoryData = archiveCategory(categoryKey, categoryData);
-      archiveHidden = !categoryData;
-    }
-
-    if (archiveHidden) {
-      // Archive mode: a hidden category is not an error, send the visitor home
-      window.location.replace("#");
-      return;
-    }
-
-    if (!categoryData) {
-      const t = window.t ? window.t.bind(window) : k => k;
-      mainContent.innerHTML = `<div class="text-center py-8 text-red-500"><h1>${t("category.not_found_title")}</h1><p>${t("category.not_found_desc")}</p><button onclick="window.location.hash = '#'" class="mt-4 px-4 py-2 bg-primary-600 text-white rounded hover:bg-primary-700">${t("search.return_home")}</button></div>`;
-      mainContent.classList.remove("hidden");
-      showLoading(false);
-      return;
-    }
-
-    // Use the existing renderCategory function
-    const categoryHTML = renderCategory(categoryData, categoryKey, currentPage, sortBy);
-    mainContent.innerHTML = categoryHTML;
-    mainContent.classList.remove("hidden");
-
-    // Initialize lazy loading for images
-    setupLazyLoading();
-
-    // Update page title
-    document.title = `${categoryData.title || "Category"} - ColorVerse`;
-
-    showLoading(false);
-  } catch (error) {
-    console.error("Error loading category:", error);
-    const escErrorMsg = escapeHtml(error.message);
-    mainContent.innerHTML = `
-            <div class="text-center py-8 text-red-500">
-                <h1>${window.t("common.error_loading_category") || "Error Loading Category"}</h1>
-                <p>${escErrorMsg}</p>
-                <button onclick="window.location.hash = '#'" class="mt-4 px-4 py-2 bg-primary-600 text-white rounded hover:bg-primary-700">
-                    ${window.t("search.return_home") || "Return Home"}
-                </button>
-            </div>
-        `;
+  const categoryData = siteData?.categories?.[categoryKey];
+  if (!categoryData) {
+    const t = window.t ? window.t.bind(window) : k => k;
+    mainContent.innerHTML = `<div class="text-center py-8 text-red-500"><h1>${t("category.not_found_title")}</h1><p>${t("category.not_found_desc")}</p><button onclick="window.location.hash = '#'" class="mt-4 px-4 py-2 bg-primary-600 text-white rounded hover:bg-primary-700">${t("search.return_home")}</button></div>`;
     mainContent.classList.remove("hidden");
     showLoading(false);
+    return;
   }
+
+  mainContent.innerHTML = renderCategory(categoryData, categoryKey, currentPage, sortBy);
+  mainContent.classList.remove("hidden");
+
+  // Initialize lazy loading for images
+  setupLazyLoading();
+
+  document.title = `${categoryData.title || "Category"} - ColorVerse`;
+  showLoading(false);
 }
-// --- renderCategoryWithProgressiveLoading end ---
-
-// Public function to ensure a category is loaded
-async function ensureCategoryLoaded(categoryKey) {
-  // Worker/static catalogs are authoritative. Navigation must not start
-  // client-side generation (including for an empty category shell).
-  const existing = siteData?.categories?.[categoryKey];
-  if (WORKER_IMAGE_MODE || STATIC_MODE) {
-    return existing;
-  }
-
-  if (categoryLoadingState.loadedCategories.has(categoryKey)) {
-    return siteData.categories[categoryKey];
-  }
-
-  if (categoryLoadingState.isComplete) {
-    return siteData.categories[categoryKey];
-  }
-
-  // If the cached site-data already has items for this category, render
-  // them immediately and add a bounded batch of new pages in the background.
-  // This keeps navigation snappy when site-data.json was pre-generated.
-  if (existing && existing.items && Object.keys(existing.items).length > 0) {
-    debug.log(
-      `Using cached ${categoryKey} (${Object.keys(existing.items).length} items), upgrading in background`
-    );
-    loadSingleCategory(categoryKey).catch(err => {
-      console.error(`Background upgrade failed for ${categoryKey}:`, err);
-      showToast(
-        `Could not load additional ${categoryKey} pages. Existing pages are still available; reopen the category to retry.`,
-        "warning",
-        5000
-      );
-    });
-    return existing;
-  }
-
-  // Load this specific category immediately
-  debug.log(`Loading category on demand: ${categoryKey}`);
-  showToast(`Loading ${categoryKey} category...`, "info", 2000);
-
-  return await loadSingleCategory(categoryKey);
-}
-
-// Sample data for fallback when AI service is unavailable
-function getSampleSiteData() {
-  const currentSeason = getCurrentSeason();
-  const seasonalTheme = SEASONAL_THEMES[currentSeason];
-
-  // Create season-appropriate sample items
-  const seasonalItems =
-    currentSeason === "spring"
-      ? {
-          spring_flowers: {
-            title: "Spring Flower Garden",
-            description:
-              "A garden bursting with tulips, daffodils, and cherry blossoms with butterflies",
-          },
-          easter_bunny: {
-            title: "Easter Bunny",
-            description: "A cute bunny with Easter eggs and spring flowers in a meadow",
-          },
-          baby_animals: {
-            title: "Baby Farm Animals",
-            description: "Adorable baby chicks, lambs, and calves in a springtime farm setting",
-          },
-        }
-      : currentSeason === "summer"
-        ? {
-            beach_paradise: {
-              title: "Beach Paradise",
-              description:
-                "A detailed beach scene with palm trees, surfboards, beach umbrellas, sandcastles, and playful dolphins jumping in the waves",
-            },
-            summer_camping: {
-              title: "Summer Camping Adventure",
-              description:
-                "A cozy campsite with tents, campfire, marshmallow roasting, star-filled sky, and friendly forest animals",
-            },
-            ice_cream_truck: {
-              title: "Ice Cream Truck Delight",
-              description:
-                "A colorful ice cream truck surrounded by happy children, various ice cream treats, summer treats, and park setting",
-            },
-          }
-        : currentSeason === "autumn"
-          ? {
-              pumpkin_patch: {
-                title: "Pumpkin Patch",
-                description:
-                  "A festive pumpkin patch with various sized pumpkins, autumn leaves, and harvest decorations",
-              },
-              halloween_scene: {
-                title: "Halloween Night",
-                description:
-                  "A spooky but fun Halloween scene with jack-o'-lanterns, bats, and trick-or-treaters",
-              },
-              autumn_leaves: {
-                title: "Falling Autumn Leaves",
-                description:
-                  "Trees with colorful falling leaves, acorns, and woodland creatures preparing for winter",
-              },
-            }
-          : {
-              winter_wonderland: {
-                title: "Winter Wonderland",
-                description:
-                  "A magical winter scene with snow-covered trees, snowmen, and winter animals",
-              },
-              christmas_tree: {
-                title: "Christmas Tree",
-                description:
-                  "A decorated Christmas tree with ornaments, presents, and holiday decorations",
-              },
-              hot_cocoa: {
-                title: "Hot Cocoa Time",
-                description:
-                  "A cozy winter scene with hot cocoa, marshmallows, warm blankets, and snow outside",
-              },
-            };
-
-  return {
-    brand: {
-      name: "ColorVerse",
-      vision: "Inspiring creativity through personalized coloring pages made for everyone.",
-    },
-    seasonal_gallery: {
-      title: seasonalTheme.name,
-      subtitle: seasonalTheme.description,
-      description: seasonalTheme.description,
-      items: seasonalItems,
-    },
-    categories: {
-      animals: {
-        title: "Animal Kingdom",
-        description: "Coloring pages featuring animals from around the world.",
-        keywords: ["animals", "wildlife", "creatures", "zoo", "pets"],
-        items: {
-          cute_cat: {
-            title: "Cute Cat",
-            description: "An adorable cat with big eyes sitting curled up, clean line art style",
-          },
-          playful_dog: {
-            title: "Playful Dog",
-            description: "A happy dog with floppy ears running in a field, clean line art style",
-          },
-          majestic_lion: {
-            title: "Majestic Lion",
-            description: "A regal lion with a full mane standing on a rock, clean line art style",
-          },
-          graceful_deer: {
-            title: "Graceful Deer",
-            description: "A deer with antlers in a forest clearing, clean line art style",
-          },
-          fluffy_rabbit: {
-            title: "Fluffy Rabbit",
-            description: "A cute rabbit with long ears sitting among flowers, clean line art style",
-          },
-          wise_owl: {
-            title: "Wise Owl",
-            description:
-              "A detailed owl perched on a branch with intricate feather patterns, clean line art style",
-          },
-          jumping_kangaroo: {
-            title: "Jumping Kangaroo",
-            description:
-              "A kangaroo mid-jump with joey in pouch in Australian outback setting, clean line art style",
-          },
-          swimming_dolphin: {
-            title: "Swimming Dolphin",
-            description:
-              "A graceful dolphin leaping through ocean waves with splashing water, clean line art style",
-          },
-        },
-      },
-      fantasy: {
-        title: "Fantasy Worlds",
-        description: "Magical creatures and enchanted settings for your imagination.",
-        keywords: ["fantasy", "magic", "dragons", "unicorns", "fairies"],
-        items: {
-          mighty_dragon: {
-            title: "Mighty Dragon",
-            description:
-              "A powerful dragon with wings soaring over mountains, clean line art style",
-          },
-          graceful_unicorn: {
-            title: "Graceful Unicorn",
-            description: "A unicorn with a spiraled horn in a magical forest, clean line art style",
-          },
-          fairy_queen: {
-            title: "Fairy Queen",
-            description:
-              "A fairy with delicate wings and a crown in a flower garden, clean line art style",
-          },
-          castle_wizard: {
-            title: "Wizard's Castle",
-            description: "A mystical castle with towers and magical symbols, clean line art style",
-          },
-          enchanted_forest: {
-            title: "Enchanted Forest",
-            description:
-              "A forest with glowing mushrooms and magical creatures, clean line art style",
-          },
-          phoenix_rising: {
-            title: "Phoenix Rising",
-            description:
-              "A magnificent phoenix with spread wings surrounded by flames and mystical energy, clean line art style",
-          },
-          mermaid_palace: {
-            title: "Mermaid Palace",
-            description:
-              "An underwater palace with mermaids, sea horses, and coral decorations, clean line art style",
-          },
-        },
-      },
-      mandalas: {
-        title: "Mandalas",
-        description: "Intricate circular patterns for relaxation and focus.",
-        keywords: ["mandalas", "patterns", "zen", "meditation", "geometric"],
-        items: {
-          floral_mandala: {
-            title: "Floral Mandala",
-            description: "A circular pattern with intricate flower designs, clean line art style",
-          },
-          geometric_mandala: {
-            title: "Geometric Mandala",
-            description: "A symmetrical pattern with geometric shapes, clean line art style",
-          },
-          sacred_geometry: {
-            title: "Sacred Geometry",
-            description: "A mandala based on sacred geometric principles, clean line art style",
-          },
-          nature_mandala: {
-            title: "Nature Mandala",
-            description:
-              "A circular design with leaves, vines, and natural elements, clean line art style",
-          },
-          cosmic_mandala: {
-            title: "Cosmic Mandala",
-            description:
-              "A mandala with stars, planets, and celestial patterns, clean line art style",
-          },
-          butterfly_mandala: {
-            title: "Butterfly Mandala",
-            description:
-              "A symmetrical mandala featuring butterfly wings and flight patterns, clean line art style",
-          },
-          ocean_mandala: {
-            title: "Ocean Mandala",
-            description:
-              "A circular design with wave patterns, shells, and marine elements, clean line art style",
-          },
-        },
-      },
-      vehicles: {
-        title: "Vehicles",
-        description: "Cars, planes, boats, and other transportation for young enthusiasts.",
-        keywords: ["vehicles", "cars", "trucks", "planes", "trains"],
-        items: {
-          race_car: {
-            title: "Race Car",
-            description: "A sleek racing car with aerodynamic design, clean line art style",
-          },
-          airplane_sky: {
-            title: "Airplane in Sky",
-            description: "A commercial airplane flying through clouds, clean line art style",
-          },
-          sailboat_ocean: {
-            title: "Sailboat Ocean",
-            description: "A sailboat with billowing sails on calm waters, clean line art style",
-          },
-          fire_truck: {
-            title: "Fire Truck",
-            description: "An emergency fire truck with ladder and sirens, clean line art style",
-          },
-          train_journey: {
-            title: "Train Journey",
-            description: "A locomotive with connected cars on railway tracks, clean line art style",
-          },
-          helicopter_rescue: {
-            title: "Helicopter Rescue",
-            description:
-              "A rescue helicopter with spinning rotors in mountain rescue scene, clean line art style",
-          },
-          motorcycle_adventure: {
-            title: "Motorcycle Adventure",
-            description: "A detailed motorcycle on a winding mountain road, clean line art style",
-          },
-        },
-      },
-      memes: {
-        title: "Internet Memes & Pop Culture",
-        description: "Fun and trendy internet memes and pop culture references.",
-        keywords: ["memes", "internet", "viral", "trending", "pop culture"],
-        items: {
-          grumpy_cat: {
-            title: "Grumpy Cat",
-            description:
-              "A cat with an annoyed expression sitting with crossed arms, internet meme style line art",
-          },
-          doge_wow: {
-            title: "Doge Wow",
-            description:
-              "A Shiba Inu dog with characteristic expression surrounded by comic text bubbles, clean line art style",
-          },
-          distracted_boyfriend: {
-            title: "Distracted Person",
-            description:
-              "Three people in the classic distracted boyfriend meme pose, clean line art style",
-          },
-          this_is_fine: {
-            title: "This Is Fine",
-            description:
-              "A dog sitting in a room with flames around saying this is fine, clean line art style",
-          },
-          success_kid: {
-            title: "Success Kid",
-            description:
-              "A toddler with fist pumped in victory pose on beach, clean line art style",
-          },
-        },
-      },
-      adult_zen: {
-        title: "Adult Zen & Sophistication",
-        description:
-          "Complex, sophisticated designs for adult colorists seeking detailed meditation.",
-        keywords: ["adult", "sophisticated", "complex", "detailed", "zen"],
-        items: {
-          wine_vineyard: {
-            title: "Wine Vineyard",
-            description:
-              "Intricate vineyard scene with wine bottles, grape vines, and wine glasses, sophisticated line art style",
-          },
-          coffee_culture: {
-            title: "Coffee Culture",
-            description:
-              "Detailed coffee shop scene with espresso machines, latte art, and coffee beans, sophisticated line art style",
-          },
-          zen_garden: {
-            title: "Zen Garden",
-            description:
-              "A peaceful zen garden with raked sand patterns, stones, and meditation elements, detailed line art style",
-          },
-          abstract_meditation: {
-            title: "Abstract Meditation",
-            description:
-              "Complex abstract patterns designed for meditative coloring, intricate line art style",
-          },
-          elegant_patterns: {
-            title: "Elegant Patterns",
-            description:
-              "Sophisticated geometric and floral patterns with fine details, complex line art style",
-          },
-        },
-      },
-      spicy_bold: {
-        title: "Bold & Spicy Designs",
-        description: "Edgy, bold patterns with attitude - skulls, tattoo-style, and rock themes.",
-        keywords: ["bold", "edgy", "skulls", "tattoo", "rock"],
-        items: {
-          sugar_skull: {
-            title: "Sugar Skull",
-            description:
-              "Ornate Day of the Dead sugar skull with intricate decorative patterns, bold line art style",
-          },
-          rock_guitar: {
-            title: "Rock Guitar",
-            description: "Electric guitar with flames and rock music symbols, edgy line art style",
-          },
-          tribal_dragon: {
-            title: "Tribal Dragon",
-            description:
-              "Dragon design in tribal tattoo style with bold geometric patterns, strong line art style",
-          },
-          skull_roses: {
-            title: "Skull and Roses",
-            description:
-              "Gothic skull surrounded by detailed roses and thorns, dramatic line art style",
-          },
-          motorcycle_skull: {
-            title: "Motorcycle Skull",
-            description:
-              "Skull wearing motorcycle helmet with flames and bike elements, bold line art style",
-          },
-        },
-      },
-    },
-  };
-}
-// Function to fetch fresh site data from the API (keep original for fallback)
-async function fetchFreshData() {
-  // Get current season for dynamic content
-  const currentSeason = getCurrentSeason();
-  const seasonalTheme = SEASONAL_THEMES[currentSeason];
-
-  const prompt = `
-Generate website content data for 'ColorVerse', a free coloring page website.
-The output MUST be a valid JSON object adhering strictly to the following structure:
-{
-  "brand": {
-    "name": "ColorVerse",
-    "vision": "A short, inspiring vision statement for the ColorVerse brand."
-  },
-  "seasonal_gallery": {
-    "title": "${seasonalTheme.name}",
-    "subtitle": "${seasonalTheme.description}",
-    "description": "${seasonalTheme.description}",
-    "items": {
-      "seasonal_item_1": { "title": "Seasonal Item Title 1", "description": "Detailed description for ${currentSeason} themed coloring page 1" },
-      "seasonal_item_2": { "title": "Seasonal Item Title 2", "description": "Detailed description for ${currentSeason} themed coloring page 2" },
-      // ... continue to 12 ${currentSeason}-themed items total
-      // Focus on ${seasonalTheme.prompt} themes
-      // Examples: ${
-        currentSeason === "spring"
-          ? "cherry blossoms, Easter, baby animals, garden flowers, rain showers"
-          : currentSeason === "summer"
-            ? "beaches, pools, ice cream, camping, outdoor activities"
-            : currentSeason === "autumn"
-              ? "Halloween, harvest, falling leaves, pumpkins, cozy scenes"
-              : "Christmas, snow, winter sports, hot cocoa, holiday celebrations"
-      }
-      "seasonal_item_12": { "title": "Seasonal Item Title 12", "description": "Detailed description for ${currentSeason} themed coloring page 12" }
-    }
-  },
-  "categories": {
-    "animals": {
-      "title": "Animal Kingdom",
-      "description": "Discover the wonderful world of animals from cute pets to wild creatures.",
-      "keywords": ["animals", "wildlife", "pets", "zoo", "creatures"],
-      "items": {
-        "animal_item_1": { "title": "Animal Item Title 1", "description": "Detailed animal coloring page description 1" },
-        "animal_item_2": { "title": "Animal Item Title 2", "description": "Detailed animal coloring page description 2" },
-        // ... continue to exactly 160 animal items total
-        "animal_item_160": { "title": "Animal Item Title 160", "description": "Detailed animal coloring page description 160" }
-      }
-    },
-    "fantasy": {
-      "title": "Fantasy & Magic",
-      "description": "Enter magical realms filled with dragons, unicorns, and mystical adventures.",
-      "keywords": ["fantasy", "magic", "dragons", "unicorns", "mystical"],
-      "items": {
-        "fantasy_item_1": { "title": "Fantasy Item Title 1", "description": "Detailed fantasy coloring page description 1" },
-        "fantasy_item_2": { "title": "Fantasy Item Title 2", "description": "Detailed fantasy coloring page description 2" },
-        // ... continue to exactly 160 fantasy items total
-        "fantasy_item_160": { "title": "Fantasy Item Title 160", "description": "Detailed fantasy coloring page description 160" }
-      }
-    },
-    "mandalas": {
-      "title": "Mandala Meditation",
-      "description": "Find peace and focus with intricate mandala patterns for mindful coloring.",
-      "keywords": ["mandalas", "meditation", "patterns", "zen", "mindfulness"],
-      "items": {
-        "mandala_item_1": { "title": "Mandala Item Title 1", "description": "Detailed mandala coloring page description 1" },
-        "mandala_item_2": { "title": "Mandala Item Title 2", "description": "Detailed mandala coloring page description 2" },
-        // ... continue to exactly 160 mandala items total
-        "mandala_item_160": { "title": "Mandala Item Title 160", "description": "Detailed mandala coloring page description 160" }
-      }
-    },
-    "vehicles": {
-      "title": "Vehicles & Transportation",
-      "description": "Explore cars, trucks, planes, and all kinds of amazing vehicles.",
-      "keywords": ["vehicles", "cars", "trucks", "planes", "transportation"],
-      "items": {
-        "vehicle_item_1": { "title": "Vehicle Item Title 1", "description": "Detailed vehicle coloring page description 1" },
-        "vehicle_item_2": { "title": "Vehicle Item Title 2", "description": "Detailed vehicle coloring page description 2" },
-        // ... continue to exactly 160 vehicle items total
-        "vehicle_item_160": { "title": "Vehicle Item Title 160", "description": "Detailed vehicle coloring page description 160" }
-      }
-    },
-    "nature": {
-      "title": "Nature & Landscapes",
-      "description": "Beautiful scenes from nature including forests, mountains, and gardens.",
-      "keywords": ["nature", "landscapes", "trees", "flowers", "outdoors"],
-      "items": {
-        "nature_item_1": { "title": "Nature Item Title 1", "description": "Detailed nature coloring page description 1" },
-        "nature_item_2": { "title": "Nature Item Title 2", "description": "Detailed nature coloring page description 2" },
-        // ... continue to exactly 160 nature items total
-        "nature_item_160": { "title": "Nature Item Title 160", "description": "Detailed nature coloring page description 160" }
-      }
-    },
-    "food": {
-      "title": "Delicious Food & Treats",
-      "description": "Tasty treats, healthy foods, and culinary delights to color.",
-      "keywords": ["food", "treats", "cooking", "desserts", "cuisine"],
-      "items": {
-        "food_item_1": { "title": "Food Item Title 1", "description": "Detailed food coloring page description 1" },
-        "food_item_2": { "title": "Food Item Title 2", "description": "Detailed food coloring page description 2" },
-        // ... continue to exactly 160 food items total
-        "food_item_160": { "title": "Food Item Title 160", "description": "Detailed food coloring page description 160" }
-      }
-    },
-    "space": {
-      "title": "Space & Astronomy",
-      "description": "Blast off to explore planets, stars, and cosmic adventures.",
-      "keywords": ["space", "planets", "stars", "astronomy", "rockets"],
-      "items": {
-        "space_item_1": { "title": "Space Item Title 1", "description": "Detailed space coloring page description 1" },
-        "space_item_2": { "title": "Space Item Title 2", "description": "Detailed space coloring page description 2" },
-        // ... continue to exactly 160 space items total
-        "space_item_160": { "title": "Space Item Title 160", "description": "Detailed space coloring page description 160" }
-      }
-    },
-    "abstract": {
-      "title": "Abstract Art",
-      "description": "Creative abstract designs and artistic patterns for imagination.",
-      "keywords": ["abstract", "art", "patterns", "creative", "artistic"],
-      "items": {
-        "abstract_item_1": { "title": "Abstract Item Title 1", "description": "Detailed abstract coloring page description 1" },
-        "abstract_item_2": { "title": "Abstract Item Title 2", "description": "Detailed abstract coloring page description 2" },
-        // ... continue to exactly 160 abstract items total
-        "abstract_item_160": { "title": "Abstract Item Title 160", "description": "Detailed abstract coloring page description 160" }
-      }
-    },
-    "flowers": {
-      "title": "Beautiful Flowers",
-      "description": "Gorgeous floral designs from simple blooms to elaborate bouquets.",
-      "keywords": ["flowers", "floral", "gardens", "blooms", "botanical"],
-      "items": {
-        "flower_item_1": { "title": "Flower Item Title 1", "description": "Detailed flower coloring page description 1" },
-        "flower_item_2": { "title": "Flower Item Title 2", "description": "Detailed flower coloring page description 2" },
-        // ... continue to exactly 160 flower items total
-        "flower_item_160": { "title": "Flower Item Title 160", "description": "Detailed flower coloring page description 160" }
-      }
-    },
-    "ocean": {
-      "title": "Ocean & Sea Life",
-      "description": "Dive into underwater worlds filled with sea creatures and coral reefs.",
-      "keywords": ["ocean", "sea", "marine", "underwater", "aquatic"],
-      "items": {
-        "ocean_item_1": { "title": "Ocean Item Title 1", "description": "Detailed ocean coloring page description 1" },
-        "ocean_item_2": { "title": "Ocean Item Title 2", "description": "Detailed ocean coloring page description 2" },
-        // ... continue to exactly 160 ocean items total
-        "ocean_item_160": { "title": "Ocean Item Title 160", "description": "Detailed ocean coloring page description 160" }
-      }
-    },
-    "dinosaurs": {
-      "title": "Prehistoric Dinosaurs",
-      "description": "Travel back in time to the age of mighty dinosaurs and ancient creatures.",
-      "keywords": ["dinosaurs", "prehistoric", "fossils", "ancient", "paleontology"],
-      "items": {
-        "dinosaur_item_1": { "title": "Dinosaur Item Title 1", "description": "Detailed dinosaur coloring page description 1" },
-        "dinosaur_item_2": { "title": "Dinosaur Item Title 2", "description": "Detailed dinosaur coloring page description 2" },
-        // ... continue to exactly 160 dinosaur items total
-        "dinosaur_item_160": { "title": "Dinosaur Item Title 160", "description": "Detailed dinosaur coloring page description 160" }
-      }
-    },
-    "mythical": {
-      "title": "Mythical Creatures",
-      "description": "Legendary beings from folklore and mythology around the world.",
-      "keywords": ["mythical", "legends", "folklore", "creatures", "mythology"],
-      "items": {
-        "mythical_item_1": { "title": "Mythical Item Title 1", "description": "Detailed mythical creature coloring page description 1" },
-        "mythical_item_2": { "title": "Mythical Item Title 2", "description": "Detailed mythical creature coloring page description 2" },
-        // ... continue to exactly 160 mythical items total
-        "mythical_item_160": { "title": "Mythical Item Title 160", "description": "Detailed mythical creature coloring page description 160" }
-      }
-    },
-    "birds": {
-      "title": "Birds & Flight",
-      "description": "Soar with beautiful birds from tiny hummingbirds to majestic eagles.",
-      "keywords": ["birds", "flight", "wings", "feathers", "avian"],
-      "items": {
-        "bird_item_1": { "title": "Bird Item Title 1", "description": "Detailed bird coloring page description 1" },
-        "bird_item_2": { "title": "Bird Item Title 2", "description": "Detailed bird coloring page description 2" },
-        // ... continue to exactly 160 bird items total
-        "bird_item_160": { "title": "Bird Item Title 160", "description": "Detailed bird coloring page description 160" }
-      }
-    },
-    "architecture": {
-      "title": "Buildings & Architecture",
-      "description": "Explore amazing buildings, castles, and architectural wonders.",
-      "keywords": ["architecture", "buildings", "castles", "monuments", "structures"],
-      "items": {
-        "architecture_item_1": { "title": "Architecture Item Title 1", "description": "Detailed architecture coloring page description 1" },
-        "architecture_item_2": { "title": "Architecture Item Title 2", "description": "Detailed architecture coloring page description 2" },
-        // ... continue to exactly 160 architecture items total
-        "architecture_item_160": { "title": "Architecture Item Title 160", "description": "Detailed architecture coloring page description 160" }
-      }
-    },
-    "sports": {
-      "title": "Sports & Recreation",
-      "description": "Active sports, games, and recreational activities for all ages.",
-      "keywords": ["sports", "games", "recreation", "athletics", "competition"],
-      "items": {
-        "sport_item_1": { "title": "Sport Item Title 1", "description": "Detailed sports coloring page description 1" },
-        "sport_item_2": { "title": "Sport Item Title 2", "description": "Detailed sports coloring page description 2" },
-        // ... continue to exactly 160 sports items total
-        "sport_item_160": { "title": "Sport Item Title 160", "description": "Detailed sports coloring page description 160" }
-      }
-    },
-    "memes": {
-      "title": "Internet Memes & Pop Culture",
-      "description": "Fun and trendy internet memes, viral content, and pop culture references.",
-      "keywords": ["memes", "internet", "viral", "trending", "pop culture"],
-      "items": {
-        "meme_item_1": { "title": "Meme Item Title 1", "description": "Detailed meme/pop culture coloring page description 1" },
-        "meme_item_2": { "title": "Meme Item Title 2", "description": "Detailed meme/pop culture coloring page description 2" },
-        // ... continue to exactly 160 meme items total - popular meme formats, viral animals, internet culture references
-        "meme_item_160": { "title": "Meme Item Title 160", "description": "Detailed meme/pop culture coloring page description 160" }
-      }
-    },
-    "adult_zen": {
-      "title": "Adult Zen & Sophistication",
-      "description": "Complex, sophisticated designs for adult colorists seeking detailed meditation.",
-      "keywords": ["adult", "sophisticated", "complex", "detailed", "zen"],
-      "items": {
-        "zen_item_1": { "title": "Zen Item Title 1", "description": "Detailed sophisticated adult coloring page description 1" },
-        "zen_item_2": { "title": "Zen Item Title 2", "description": "Detailed sophisticated adult coloring page description 2" },
-        // ... continue to exactly 160 zen items total - intricate patterns, wine themes, coffee art, sophisticated motifs
-        "zen_item_160": { "title": "Zen Item Title 160", "description": "Detailed sophisticated adult coloring page description 160" }
-      }
-    },
-    "spicy_bold": {
-      "title": "Bold & Spicy Designs",
-      "description": "Edgy, bold patterns with attitude - skulls, tattoo-style, and rock themes.",
-      "keywords": ["bold", "edgy", "skulls", "tattoo", "rock"],
-      "items": {
-        "bold_item_1": { "title": "Bold Item Title 1", "description": "Detailed bold/edgy coloring page description 1" },
-        "bold_item_2": { "title": "Bold Item Title 2", "description": "Detailed bold/edgy coloring page description 2" },
-        // ... continue to exactly 160 bold items total - skull art, tattoo designs, rock band themes, edgy patterns
-        "bold_item_160": { "title": "Bold Item Title 160", "description": "Detailed bold/edgy coloring page description 160" }
-      }
-    },
-    "children_characters": {
-      "title": "Cute Children's Characters",
-      "description": "Beloved children's characters and friendly cartoon companions for young colorists.",
-      "keywords": ["children", "characters", "cartoon", "friendly", "kids"],
-      "items": {
-        "character_item_1": { "title": "Character Item Title 1", "description": "Detailed children's character coloring page description 1" },
-        "character_item_2": { "title": "Character Item Title 2", "description": "Detailed children's character coloring page description 2" },
-        // ... continue to exactly 160 character items total - cartoon characters, fairy tale characters, kid-friendly mascots
-        "character_item_160": { "title": "Character Item Title 160", "description": "Detailed children's character coloring page description 160" }
-      }
-    },
-    "vintage_retro": {
-      "title": "Vintage & Retro Vibes",
-      "description": "Nostalgic designs from past decades with classic style and charm.",
-      "keywords": ["vintage", "retro", "classic", "nostalgic", "antique"],
-      "items": {
-        "vintage_item_1": { "title": "Vintage Item Title 1", "description": "Detailed vintage/retro coloring page description 1" },
-        "vintage_item_2": { "title": "Vintage Item Title 2", "description": "Detailed vintage/retro coloring page description 2" },
-        // ... continue to exactly 160 vintage items total - 1950s diner themes, vintage cars, retro patterns, classic pin-ups
-        "vintage_item_160": { "title": "Vintage Item Title 160", "description": "Detailed vintage/retro coloring page description 160" }
-      }
-    },
-    "gaming_tech": {
-      "title": "Gaming & Technology",
-      "description": "Video game characters, retro gaming, robots, and futuristic technology.",
-      "keywords": ["gaming", "technology", "robots", "futuristic", "digital"],
-      "items": {
-        "gaming_item_1": { "title": "Gaming Item Title 1", "description": "Detailed gaming/tech coloring page description 1" },
-        "gaming_item_2": { "title": "Gaming Item Title 2", "description": "Detailed gaming/tech coloring page description 2" },
-        // ... continue to exactly 160 gaming items total - game controllers, pixel art, robots, sci-fi tech
-        "gaming_item_160": { "title": "Gaming Item Title 160", "description": "Detailed gaming/tech coloring page description 160" }
-      }
-    },
-    "holidays": {
-      "title": "Holidays & Celebrations",
-      "description": "Festive designs for all holidays and special celebrations year-round.",
-      "keywords": ["holidays", "celebrations", "festive", "seasonal", "traditions"],
-      "items": {
-        "holiday_item_1": { "title": "Holiday Item Title 1", "description": "Detailed holiday/celebration coloring page description 1" },
-        "holiday_item_2": { "title": "Holiday Item Title 2", "description": "Detailed holiday/celebration coloring page description 2" },
-        // ... continue to exactly 160 holiday items total - Christmas, Halloween, Easter, birthdays, cultural holidays
-        "holiday_item_160": { "title": "Holiday Item Title 160", "description": "Detailed holiday/celebration coloring page description 160" }
-      }
-    },
-    "music_dance": {
-      "title": "Music & Dance",
-      "description": "Musical instruments, dance poses, and rhythm-inspired artistic designs.",
-      "keywords": ["music", "dance", "instruments", "rhythm", "performance"],
-      "items": {
-        "music_item_1": { "title": "Music Item Title 1", "description": "Detailed music/dance coloring page description 1" },
-        "music_item_2": { "title": "Music Item Title 2", "description": "Detailed music/dance coloring page description 2" },
-        // ... continue to exactly 160 music items total - guitars, pianos, dancers, music notes, concert scenes
-        "music_item_160": { "title": "Music Item Title 160", "description": "Detailed music/dance coloring page description 160" }
-      }
-    },
-    "steampunk": {
-      "title": "Steampunk & Victorian",
-      "description": "Intricate steampunk machinery, Victorian elegance, and clockwork mechanisms.",
-      "keywords": ["steampunk", "victorian", "gears", "clockwork", "mechanical"],
-      "items": {
-        "steampunk_item_1": { "title": "Steampunk Item Title 1", "description": "Detailed steampunk/victorian coloring page description 1" },
-        "steampunk_item_2": { "title": "Steampunk Item Title 2", "description": "Detailed steampunk/victorian coloring page description 2" },
-        // ... continue to exactly 160 steampunk items total - gears, steam machines, Victorian ladies, clockwork animals
-        "steampunk_item_160": { "title": "Steampunk Item Title 160", "description": "Detailed steampunk/victorian coloring page description 160" }
-      }
-    },
-    "tribal_ethnic": {
-      "title": "Tribal & Cultural Patterns",
-      "description": "Beautiful traditional patterns and designs from cultures around the world.",
-      "keywords": ["tribal", "cultural", "traditional", "ethnic", "patterns"],
-      "items": {
-        "tribal_item_1": { "title": "Tribal Item Title 1", "description": "Detailed tribal/cultural coloring page description 1" },
-        "tribal_item_2": { "title": "Tribal Item Title 2", "description": "Detailed tribal/cultural coloring page description 2" },
-        // ... continue to exactly 160 tribal items total - tribal masks, cultural symbols, traditional patterns, ethnic art
-        "tribal_item_160": { "title": "Tribal Item Title 160", "description": "Detailed tribal/cultural coloring page description 160" }
-      }
-    }
-  }
-}
-
-Constraints & Guidelines:
-- Create exactly 25 distinct and diverse categories including unexpected themes like memes, adult sophistication, and bold designs.
-- Each category must contain exactly 160 unique items.
-- The seasonal_gallery should have 12 ${currentSeason}-themed items that match the current season (${seasonalTheme.name}).
-- Category keys and item keys should be lowercase, descriptive, and use underscores instead of spaces.
-- Each item MUST have both "title" and "description" properties with the exact structure shown above.
-- Item descriptions MUST be detailed enough to serve as effective prompts for an AI image generator to create black and white line art coloring pages.
-- Include variety in complexity levels - some simple for beginners, some complex for advanced colorists.
-- For adult/sophisticated themes, focus on intricate patterns, wine culture, coffee art, and elegant designs rather than inappropriate content.
-- For bold/spicy themes, use skull art, tattoo-inspired designs, rock music themes, and edgy patterns.
-- Ensure the final output is ONLY the JSON object, with no introductory text, explanations, or markdown formatting.
-`;
-
-  const url = "https://gen.pollinations.ai/v1/chat/completions";
-  const payload = {
-    model: "openai-large", // Use the openai model which works with anonymous tier
-    messages: [
-      {
-        role: "system",
-        content:
-          "You are an AI assistant that generates structured JSON data based on user requirements. Output ONLY the requested JSON object.",
-      },
-      { role: "user", content: prompt },
-    ],
-    response_format: { type: "json_object" }, // Request JSON output
-    temperature: 0.5, // Use the same temperature as in test.html
-    referrer: REFERRER_ID, // Add referrer to help with API access
-  };
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-  };
-
-  try {
-    debug.log("Calling Pollinations AI with intelligent fallback system");
-
-    // Show a toast notification about data loading
-    if (typeof showToast === "function") {
-      showToast("Loading fresh coloring page content...", "info", 5000);
-    }
-
-    // Use the enhanced API calling function with fallback
-    const parsedData = await callAIAPI(prompt, "openai-large");
-
-    // Basic validation (can be expanded)
-    if (
-      !parsedData.brand ||
-      !parsedData.categories ||
-      Object.keys(parsedData.categories).length === 0
-    ) {
-      throw new Error("Generated JSON data is missing required fields (brand/categories).");
-    }
-
-    // Validate category structure
-    const categoryKeys = Object.keys(parsedData.categories);
-    if (categoryKeys.length !== 25) {
-      console.warn(`Expected 25 categories, but got ${categoryKeys.length}`);
-      if (typeof showToast === "function") {
-        showToast(
-          `Expected 25 categories, but received ${categoryKeys.length}. Some categories may be missing.`,
-          "warning"
-        );
-      }
-    }
-
-    // Validate items in each category
-    let validCategories = 0;
-    const totalCategories = categoryKeys.length;
-    for (const [catKey, category] of Object.entries(parsedData.categories)) {
-      if (category.items && Object.keys(category.items).length >= 50) {
-        // At least 50 items per category (reduced from 160 for tolerance)
-        validCategories++;
-      } else {
-        const itemCount = category.items ? Object.keys(category.items).length : 0;
-        console.warn(`Category ${catKey} has insufficient items: ${itemCount}`);
-        if (typeof showToast === "function") {
-          showToast(
-            `Category "${category.title || catKey}" has only ${itemCount} items (expected 160).`,
-            "warning"
-          );
-        }
-      }
-    }
-
-    debug.log(`Validated categories: ${validCategories}/${totalCategories}`);
-
-    debug.log("Site data generated and parsed successfully");
-    siteData = parsedData; // Store globally
-
-    // Cache the data
-    saveToCache(parsedData);
-
-    // Show success message
-    if (typeof showToast === "function") {
-      showToast("Content loaded successfully!", "success");
-    }
-
-    return parsedData; // Resolve the promise
-  } catch (error) {
-    console.error("Error generating or parsing site data:", error);
-
-    // Show error message to user
-    if (typeof showToast === "function") {
-      if (error.name === "AbortError") {
-        showToast("Request timed out. Please check your connection and try again.", "error");
-      } else {
-        showToast("Failed to load content. Using cached data if available.", "error");
-      }
-    }
-
-    // Try to load from cache as a fallback
-    const cachedData = loadFromCache();
-    if (cachedData) {
-      debug.log("Using cached data as fallback");
-      if (typeof showToast === "function") {
-        showToast("Showing cached content.", "info");
-      }
-      siteData = cachedData;
-      showLoading(false);
-      return cachedData;
-    }
-
-    // If no cached data, use sample data as last resort
-    debug.log("Using sample data as last resort");
-    if (typeof showToast === "function") {
-      showToast("Showing sample content.", "warning");
-    }
-    const sampleData = getSampleSiteData();
-    siteData = sampleData;
-    showLoading(false);
-    return sampleData;
-  }
-}
+// --- renderCategoryPage end ---
 
 // Make the static content functions available globally for use in links
 window.printColoringPage = printColoringPage;
@@ -6617,31 +4462,13 @@ function initStyleSelector() {
 }
 // --- initStyleSelector end ---
 
-// Load cached image URLs on startup
-function loadCachedImageUrls() {
-  try {
-    const cachedImageUrls = localStorage.getItem(CACHE_KEY_IMAGE_URLS);
-    if (cachedImageUrls) {
-      const urlMap = JSON.parse(cachedImageUrls);
-      for (const [key, value] of Object.entries(urlMap)) {
-        imageUrlCache.set(key, value);
-      }
-      debug.log(`Loaded ${imageUrlCache.size} cached image URLs`);
-      return true;
-    }
-  } catch (e) {
-    console.warn("Failed to load cached image URLs:", e);
-  }
-  return false;
-}
-
 // --- Initialization ---
 // --- initApp start ---
 document.addEventListener("DOMContentLoaded", async () => {
   try {
     debug.log("Initializing ColorVerse app...");
 
-    // Shared modules (styles, categories) from the inline module in index.html.
+    // Shared modules (the style list) from the inline module in index.html.
     await loadSharedModules();
 
     // Initialize i18n BEFORE any rendering so window.t() resolves keys
@@ -6655,9 +4482,6 @@ document.addEventListener("DOMContentLoaded", async () => {
         console.warn("i18n init failed, falling back to keys:", e);
       }
     }
-
-    // Pre-load cached image URLs to speed up initial render
-    loadCachedImageUrls();
 
     // Initialize theme handlers first
     initThemeHandlers();
@@ -6673,14 +4497,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     currentSeason = getCurrentSeason();
     debug.log(`Setting up seasonal theme for: ${currentSeason}`);
 
-    // Archive image source (never blocks the page for long; Worker path if it fails)
-    await loadArchiveSource();
-
-    // Generate site data (this will use cache if available)
-    await generateSiteData();
+    // The day's catalog and manifest are the only data source (null: empty state)
+    await loadSiteData();
+    renderFooterCategories();
 
     if (window.SearchManager) {
-      window.SearchManager.initialize(siteData.categories);
+      window.SearchManager.initialize(siteData?.categories ?? {});
     }
 
     // Render the initial route
@@ -6704,25 +4526,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     debug.log("Initialization complete");
   } catch (error) {
     console.error("Initialization failed:", error);
-
-    // Try to recover with any cached data that might be available
-    const cachedData = loadFromCache();
-    if (cachedData) {
-      console.warn("Recovering with cached data");
-      siteData = cachedData;
-      handleRouteChange();
-    }
+    showLoading(false);
+    mainContent.innerHTML = renderEmptyState();
+    mainContent.classList.remove("hidden");
   }
 });
 // --- initApp end ---
-
-// Clear cache function for development
-function clearAllCache() {
-  localStorage.removeItem("colorverse-site-data");
-  localStorage.removeItem("colorverse-cache-timestamp");
-  localStorage.removeItem("colorverse-image-urls");
-  debug.log("All cache cleared!");
-}
 
 // Make functions accessible from HTML
 window.sharePage = sharePage;

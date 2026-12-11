@@ -3,6 +3,8 @@
  * Allows parents to quickly find coloring pages by category, name, or theme
  */
 
+import { searchTermsFromCategories } from "../shared/site-model.js";
+
 const PLACEHOLDER_IMAGE =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
@@ -25,6 +27,7 @@ export function escapeHtml(value) {
 class SearchManager {
   constructor() {
     this.searchIndex = [];
+    this.categories = {};
     this.searchInput = null;
     this.searchBtn = null;
     this.lastQuery = "";
@@ -38,11 +41,13 @@ class SearchManager {
     this.setupEventListeners();
   }
 
+  // --- buildSearchIndex start ---
   /**
    * Build search index from categories
    */
   buildSearchIndex(categories) {
     this.searchIndex = [];
+    this.categories = categories || {};
 
     try {
       Object.entries(categories).forEach(([categoryKey, category]) => {
@@ -92,6 +97,17 @@ class SearchManager {
       console.error("[SearchManager] Error building search index:", error);
     }
   }
+  // --- buildSearchIndex end ---
+
+  // --- suggestedTerms start ---
+  /**
+   * "Try searching for" terms, built from the categories and item titles of the
+   * day that was indexed (see searchTermsFromCategories). Empty before indexing.
+   */
+  suggestedTerms(max = 6) {
+    return searchTermsFromCategories(this.categories, max);
+  }
+  // --- suggestedTerms end ---
 
   /**
    * Setup search event listeners
@@ -374,6 +390,7 @@ class SearchManager {
     return highlighted;
   }
 
+  // --- showNoResults start ---
   /**
    * Show no results message
    */
@@ -401,20 +418,12 @@ class SearchManager {
                 <div class="max-w-2xl mx-auto mb-8">
                     <h3 class="font-semibold mb-3">Try searching for:</h3>
                     <div class="flex flex-wrap justify-center gap-2">
-                        ${[
-                          "animals",
-                          "fantasy",
-                          "mandalas",
-                          "nature",
-                          "space",
-                          "dinosaurs",
-                          "flowers",
-                        ]
+                        ${this.suggestedTerms()
                           .map(
                             term => `
-                            <button onclick="window.SearchManager.performSearch('${term}')" 
+                            <button data-term="${escapeHtml(term)}" onclick="window.SearchManager.performSearch(this.dataset.term)"
                                     class="bg-blue-100 hover:bg-blue-200 text-blue-800 px-4 py-2 rounded-full transition-colors">
-                                ${term}
+                                ${escapeHtml(term)}
                             </button>
                         `
                           )
@@ -439,6 +448,7 @@ class SearchManager {
       );
     }
   }
+  // --- showNoResults end ---
 
   /**
    * Clear search and return to homepage

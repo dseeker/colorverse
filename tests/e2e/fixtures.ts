@@ -1,40 +1,16 @@
-import { test as base, expect, type Page } from "@playwright/test";
-
-const defaultSiteData = {
-  brand: { name: "ColorVerse", tagline: "Local coloring pages" },
-  seasonal_gallery: {
-    title: "Seasonal Collection",
-    description: "Seasonal coloring pages",
-    items: {
-      seasonal_1: { title: "Maple Leaves", description: "Autumn maple leaves." },
-    },
-  },
-  categories: {
-    animals: {
-      title: "Animal Kingdom",
-      description: "Friendly animals to color.",
-      keywords: ["animals", "pets"],
-      items: {
-        animals_item_1: { title: "Sunny Puppy", description: "A friendly puppy." },
-        animals_item_2: { title: "Window Cat", description: "A cat by a window." },
-      },
-    },
-  },
-};
+import { test as base, expect, type Page, type Route } from "@playwright/test";
+import { archiveMonth, buildArchive, defaultSpec, type MockArchiveSpec } from "./archive-mock";
 
 const image =
   '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="white"/></svg>';
 
 // Keep local E2E runs independent of CDN availability and billable worker APIs.
-async function installLocalFixtures(page: Page, baseURL: string, data: unknown) {
+// `archive` is the day the mocked archive serves, or null for an archive with no day.
+async function installLocalFixtures(page: Page, baseURL: string, archive: MockArchiveSpec | null) {
   const origin = new URL(baseURL).origin;
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin === origin) {
-      if (url.pathname.endsWith("/site-data.json")) {
-        await route.fulfill({ json: data });
-        return;
-      }
       // Emulate a GitHub Pages mount while serving real files from the root.
       if (url.pathname.startsWith("/colorverse/")) {
         const response = await route.fetch({
@@ -46,11 +22,11 @@ async function installLocalFixtures(page: Page, baseURL: string, data: unknown) 
       }
       return;
     }
-    // The daily-set archive is a CDN: report it unavailable so the old gallery runs.
-    if (url.hostname.startsWith("colorverse-archive-") && url.hostname.endsWith(".pages.dev")) {
-      await route.fulfill({ status: 404, body: "not found" });
-    } else if (url.pathname === "/data" || url.pathname === "/catalog") {
-      await route.fulfill({ json: data });
+    // The daily archive is the only content source: index.json, the day's manifest.json and
+    // catalog.json, and its image files. With no archive every file is a 404.
+    const month = archiveMonth(url.hostname);
+    if (month) {
+      await serveArchive(route, url, buildArchive(month, archive ?? defaultSpec), archive !== null);
     } else if (url.hostname === "cdn.tailwindcss.com") {
       await route.fulfill({ contentType: "application/javascript", body: "window.tailwind = {};" });
     } else if (url.pathname.includes("i18next")) {
@@ -80,10 +56,34 @@ async function installLocalFixtures(page: Page, baseURL: string, data: unknown) 
   });
 }
 
-export const test = base.extend<{ siteData: unknown }>({
-  siteData: [defaultSiteData, { option: true }],
-  page: async ({ page, baseURL, siteData }, use) => {
-    await installLocalFixtures(page, baseURL!, siteData);
+// --- serveArchive start ---
+async function serveArchive(
+  route: Route,
+  url: URL,
+  archive: ReturnType<typeof buildArchive>,
+  available: boolean
+) {
+  const path = url.pathname;
+  if (!available) {
+    await route.fulfill({ status: 404, body: "not found" });
+  } else if (path === "/index.json") {
+    await route.fulfill({ json: archive.index });
+  } else if (path === `/${archive.date}/manifest.json`) {
+    await route.fulfill({ json: archive.manifest });
+  } else if (path === `/${archive.date}/catalog.json`) {
+    await route.fulfill({ json: archive.catalog });
+  } else if (path.startsWith(`/${archive.date}/`) && path.endsWith(".webp")) {
+    await route.fulfill({ contentType: "image/svg+xml", body: image });
+  } else {
+    await route.fulfill({ status: 404, body: "not found" });
+  }
+}
+// --- serveArchive end ---
+
+export const test = base.extend<{ archive: MockArchiveSpec | null }>({
+  archive: [defaultSpec, { option: true }],
+  page: async ({ page, baseURL, archive }, use) => {
+    await installLocalFixtures(page, baseURL!, archive);
     await use(page);
   },
 });

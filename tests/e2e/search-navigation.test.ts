@@ -1,4 +1,5 @@
 import { test, expect } from "./fixtures";
+import { defaultSpec } from "./archive-mock";
 
 test.describe("Search hash navigation", () => {
   let pageErrors: string[];
@@ -9,34 +10,55 @@ test.describe("Search hash navigation", () => {
   });
 
   test.describe("Catalog category navigation", () => {
+    // The array order is not the display order, and one category has no item.
     test.use({
-      siteData: {
-        brand: { name: "ColorVerse", tagline: "Catalog pages" },
-        categories: {
-          empty: { title: "Empty Category", description: "Not populated", items: {} },
-          animals: {
-            title: "Animals",
-            description: "Catalog animals",
-            items: {
-              animals_item_1: { title: "Existing Puppy", description: "A puppy in line art." },
+      archive: {
+        categories: [
+          { ...defaultSpec.categories[0], key: "zebra", group: "animals_pets", order: 1 },
+          { ...defaultSpec.categories[1], key: "empty", group: "dinosaurs", order: 0 },
+          { ...defaultSpec.categories[2], key: "plain", group: "fantasy_unicorns", order: 2 },
+        ].map((entry, index) => ({
+          ...entry,
+          title: ["Zebra Land", "Empty Category", "Plain Page"][index],
+          featured: index !== 2,
+        })),
+        subjects: {
+          animals_pets: [
+            {
+              id: "existing-puppy",
+              title: "Existing Puppy",
+              description: "A puppy.",
+              keywords: [],
+              styles: ["classic"],
             },
-          },
+          ],
+          fantasy_unicorns: [
+            {
+              id: "plain-unicorn",
+              title: "Plain Unicorn",
+              description: "A unicorn.",
+              keywords: [],
+              styles: ["classic"],
+            },
+          ],
+          dinosaurs: [],
         },
       },
     });
 
-    test("features populated categories and opens existing pages without text generation", async ({
+    test("features the flagged categories in order, hides empty ones and opens the day's pages", async ({
       page,
     }) => {
       const generationRequests: string[] = [];
       page.on("request", request => {
-        if (request.method() === "POST" && request.url().includes("content-api")) {
+        if (request.method() === "POST" || request.url().includes("/image?")) {
           generationRequests.push(request.url());
         }
       });
       await page.goto("/");
+      // The empty category (order 0) is not listed, so the first featured one is zebra
       const featured = page.locator("a.category-card[href^='#category/']").first();
-      await expect(featured).toHaveAttribute("href", "#category/animals");
+      await expect(featured).toHaveAttribute("href", "#category/zebra");
       await featured.click();
       await expect(page.locator("a.category-card[href^='#item/']").first()).toContainText(
         "Existing Puppy"
@@ -44,12 +66,16 @@ test.describe("Search hash navigation", () => {
       await page.evaluate(() => {
         window.location.hash = "#all-categories";
       });
-      await expect(page.locator("#main-content a[href='#category/empty']").first()).toBeVisible();
-      await page.locator("#main-content a[href='#category/empty']").first().click();
-      await expect(page.locator("#main-content [role='status']")).toHaveText(
-        "No coloring pages are available in this category yet."
-      );
-      await expect(page.locator("#main-content a[href^='#item/']")).toHaveCount(0);
+      await expect(page.locator("#main-content a[href='#category/plain']").first()).toBeVisible();
+      await expect(page.locator("#main-content a[href='#category/empty']")).toHaveCount(0);
+      const order = await page
+        .locator("#main-content a[href^='#category/']")
+        .evaluateAll(links =>
+          links
+            .map(link => link.getAttribute("href"))
+            .filter((href, i, all) => all.indexOf(href) === i)
+        );
+      expect(order).toEqual(["#category/zebra", "#category/plain"]);
       expect(generationRequests).toEqual([]);
     });
   });
@@ -60,7 +86,9 @@ test.describe("Search hash navigation", () => {
 
   test("native search link retains its hash and survives back/forward", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator("#main-content a[href='#category/animals']").first()).toBeVisible();
+    await expect(
+      page.locator("#main-content a[href='#category/animals_pets']").first()
+    ).toBeVisible();
     // Local fixtures omit Tailwind's responsive overrides for the header.
     // Native click still exercises the anchor's default hash navigation.
     await page.locator('a[href="#search"]').evaluate(link => (link as HTMLElement).click());

@@ -288,6 +288,27 @@ export function fnv1a(text) {
 // --- fnv1a end ---
 
 /**
+ * Text-step variability (generation data). Each day and batch gets one voice and
+ * one title pattern, picked from the day seed by textVariantFor in bake-core.js.
+ */
+export const TEXT_VOICES = [
+  "playful",
+  "calm",
+  "adventurous",
+  "cosy",
+  "silly",
+  "poetic",
+  "educational",
+];
+
+export const TEXT_TITLE_PATTERNS = [
+  "adjective and noun",
+  "noun with a verb",
+  "a short question",
+  "a two-word name",
+];
+
+/**
  * Days since 2026-01-01 UTC for a YYYY-MM-DD string.
  */
 // --- dayIndex start ---

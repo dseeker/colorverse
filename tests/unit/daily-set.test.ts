@@ -28,8 +28,21 @@ const manifest = {
 };
 
 const catalog = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   date: DAY,
+  categories: [
+    {
+      key: "animals_pets",
+      group: "animals_pets",
+      title: "Animals Pets",
+      description: "Coloring pages of Cat, Dog.",
+      keywords: ["animals", "pets"],
+      icon: "fas fa-palette",
+      order: 0,
+      featured: true,
+      source: "fallback",
+    },
+  ],
   groups: { animals_pets: { cat: { title: "Sleepy Cat", description: "A cat." } } },
 };
 
@@ -70,6 +83,7 @@ async function flush() {
 // --- flush end ---
 
 const prior = { ...manifest, date: "2027-01-06" };
+const priorCatalog = { ...catalog, date: "2027-01-06" };
 
 describe("archive loaders and item mapping (mocked archive)", () => {
   beforeEach(() => {
@@ -94,6 +108,7 @@ describe("archive loaders and item mapping (mocked archive)", () => {
   it("falls back to the newest baked day in the index when today is not baked", async () => {
     stubArchive({
       [`${BASE}/2027-01-06/manifest.json`]: prior,
+      [`${BASE}/2027-01-06/catalog.json`]: priorCatalog,
       [`${BASE}/index.json`]: { files: [{ path: "2027-01-06/manifest.json", bytes: 1 }] },
     });
     const { loadArchiveDay } = await import("../../src/services/dailySet.js");
@@ -104,6 +119,7 @@ describe("archive loaders and item mapping (mocked archive)", () => {
   it("goes straight to the newest baked day without asking for today when the index answers", async () => {
     const fetchMock = stubArchive({
       [`${BASE}/2027-01-06/manifest.json`]: prior,
+      [`${BASE}/2027-01-06/catalog.json`]: priorCatalog,
       [`${BASE}/index.json`]: { files: [{ path: "2027-01-06/manifest.json", bytes: 1 }] },
     });
     const { loadArchiveDay } = await import("../../src/services/dailySet.js");
@@ -125,6 +141,15 @@ describe("archive loaders and item mapping (mocked archive)", () => {
       },
     });
     expect(await loadArchiveDay(DAY)).toBeNull();
+    // a valid manifest with no catalog is not a valid day for the page
+    stubArchive({ [`${BASE}/${DAY}/manifest.json`]: manifest });
+    expect(await loadArchiveDay(DAY)).toBeNull();
+    // nor is one whose catalog has the wrong schemaVersion
+    stubArchive({
+      [`${BASE}/${DAY}/manifest.json`]: manifest,
+      [`${BASE}/${DAY}/catalog.json`]: { ...catalog, schemaVersion: 1 },
+    });
+    expect(await loadArchiveDay(DAY)).toBeNull();
     warn.mockRestore();
   });
 
@@ -144,21 +169,17 @@ describe("archive loaders and item mapping (mocked archive)", () => {
     expect(history.map((d: { date: string }) => d.date)).toEqual(["2027-01-06"]);
   });
 
-  it("maps an item to a subject of its category group, deterministically", async () => {
+  it("maps an item to its baked subject, or to nothing when it has no ok slot", async () => {
     const { slotForItem } = await import("../../src/services/dailySet.js");
-    const a = slotForItem(manifest, "animals", "animals_item_1");
-    const b = slotForItem(manifest, "animals", "animals_item_1");
-    expect(a).toEqual(b);
-    expect(a?.groupKey).toBe("animals_pets");
-    expect(slotForItem(manifest, "dinosaurs", "x")).toEqual({
-      groupKey: "dinosaurs",
-      subjectId: "trex",
-    });
-    expect(slotForItem(manifest, "animals", "cat")).toEqual({
+    expect(slotForItem(manifest, "animals_pets", "cat")).toEqual({
       groupKey: "animals_pets",
       subjectId: "cat",
     });
-    expect(slotForItem({ slots: [] }, "animals", "x")).toBeNull();
+    // absent slot, unknown subject and unknown group have no image
+    expect(slotForItem(manifest, "animals_pets", "dog")).toBeNull();
+    expect(slotForItem(manifest, "animals_pets", "nope")).toBeNull();
+    expect(slotForItem(manifest, "nope", "cat")).toBeNull();
+    expect(slotForItem({ slots: [] }, "animals_pets", "x")).toBeNull();
   });
 
   it("Mixed picks one stable style per item and day from the baked styles", async () => {
@@ -178,16 +199,16 @@ describe("archive loaders and item mapping (mocked archive)", () => {
     const day = { date: DAY, base: BASE, manifest };
     const kawaii = resolveItemImage({
       days: [day],
-      categoryKey: "animals",
-      itemKey: "cat",
+      groupKey: "animals_pets",
+      subjectId: "cat",
       selection: "kawaii",
     });
     expect(kawaii.url).toBe(`${BASE}/${DAY}/animals_pets/cat__kawaii.webp`);
     expect(kawaii.level).toBe(1);
     const mixed = resolveItemImage({
       days: [day],
-      categoryKey: "animals",
-      itemKey: "cat",
+      groupKey: "animals_pets",
+      subjectId: "cat",
       selection: "mixed",
     });
     expect(mixed.url).toContain(`${BASE}/${DAY}/animals_pets/cat__`);
@@ -199,16 +220,16 @@ describe("archive loaders and item mapping (mocked archive)", () => {
     const day = { date: DAY, base: BASE, manifest };
     const l2 = resolveItemImage({
       days: [day],
-      categoryKey: "dinosaurs",
-      itemKey: "trex",
+      groupKey: "dinosaurs",
+      subjectId: "trex",
       selection: "kawaii",
     });
     expect(l2.level).toBe(2);
     expect(l2.url).toBe(`${BASE}/${DAY}/dinosaurs/trex__classic.webp`);
     const locked = resolveItemImage({
       days: [day],
-      categoryKey: "animals",
-      itemKey: "cat",
+      groupKey: "animals_pets",
+      subjectId: "cat",
       selection: "painted_preview",
     });
     expect(locked).toMatchObject({ locked: true, url: null });
@@ -219,8 +240,8 @@ describe("archive loaders and item mapping (mocked archive)", () => {
     const empty = { date: DAY, base: BASE, manifest: { slots: [] } };
     const result = resolveItemImage({
       days: [empty],
-      categoryKey: "animals",
-      itemKey: "cat",
+      groupKey: "animals_pets",
+      subjectId: "cat",
       selection: "mixed",
     });
     expect(result.url).toBeNull();
@@ -229,7 +250,7 @@ describe("archive loaders and item mapping (mocked archive)", () => {
 });
 
 // --- archive card tests start ---
-describe("archive category items and per-card styles", () => {
+describe("per-card styles", () => {
   const cardManifest = {
     date: DAY,
     slots: [
@@ -248,27 +269,6 @@ describe("archive category items and per-card styles", () => {
 
   beforeEach(() => {
     vi.resetModules();
-  });
-
-  it("lists only the baked subjects of the mapped group, in subject-id order", async () => {
-    const { archiveCategoryItems } = await import("../../src/services/dailySet.js");
-    const items = archiveCategoryItems(cardManifest, "dinosaurs");
-    expect(items.map(item => item.subjectId)).toEqual(["dino-volcano", "trex"]);
-    expect(items.map(item => item.title)).toEqual(["Dino Volcano", "Trex"]);
-    expect(items.every(item => item.groupKey === "dinosaurs")).toBe(true);
-    // two site categories share one group
-    expect(archiveCategoryItems(cardManifest, "animals").map(i => i.subjectId)).toEqual(["dog"]);
-    expect(archiveCategoryItems(cardManifest, "birds").map(i => i.subjectId)).toEqual(["dog"]);
-  });
-
-  it("hides categories without a group", async () => {
-    const { archiveCategoryItems, hasArchiveGroup } =
-      await import("../../src/services/dailySet.js");
-    expect(archiveCategoryItems(cardManifest, "memes")).toEqual([]);
-    expect(archiveCategoryItems(cardManifest, "spicy_bold")).toEqual([]);
-    expect(hasArchiveGroup("memes")).toBe(false);
-    expect(hasArchiveGroup("spicy_bold")).toBe(false);
-    expect(hasArchiveGroup("dinosaurs")).toBe(true);
   });
 
   it("offers classic first, then the other baked free styles alphabetically", async () => {
@@ -350,7 +350,7 @@ describe("schema checks in loadDay, itemDescription and itemKeywords", () => {
     const rejected = warn.mock.calls.filter(call => String(call[0]).includes("manifest rejected"));
     expect(rejected).toHaveLength(1);
     expect(await loadArchiveDay(DAY)).toBeNull();
-    stubArchive({ [`${BASE}/${DAY}/manifest.json`]: { ...manifest, schemaVersion: 2 } });
+    stubArchive({ [`${BASE}/${DAY}/manifest.json`]: { ...manifest, schemaVersion: 3 } });
     await expect(loadDay("2027-01-07")).rejects.toMatchObject({ status: 0 });
     warn.mockRestore();
   });
@@ -378,8 +378,7 @@ describe("schema checks in loadDay, itemDescription and itemKeywords", () => {
   });
 
   it("itemDescription and itemKeywords use model values only", async () => {
-    const { itemDescription, itemKeywords, archiveCategoryItems } =
-      await import("../../src/services/dailySet.js");
+    const { itemDescription, itemKeywords } = await import("../../src/services/dailySet.js");
     const cat = {
       groups: {
         animals_pets: {
@@ -404,8 +403,5 @@ describe("schema checks in loadDay, itemDescription and itemKeywords", () => {
     expect(itemKeywords(cat, "animals_pets", "dog")).toEqual([]);
     expect(itemDescription(null, "animals_pets", "cat")).toBeNull();
     expect(itemKeywords(undefined, "x", "y")).toEqual([]);
-    const items = archiveCategoryItems(manifest, "animals", cat);
-    const catItem = items.find((item: { subjectId: string }) => item.subjectId === "cat");
-    expect(catItem).toMatchObject({ description: "A cat naps.", keywords: ["cat", "nap"] });
   });
 });

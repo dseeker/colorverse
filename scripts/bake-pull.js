@@ -11,8 +11,14 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
-import { planDay, CONFIG_VERSION, IMAGE_SIZE } from "../src/shared/bake-config.js";
-import { orderSlots, slotKey } from "../src/shared/bake-core.js";
+import {
+  planDay,
+  CONFIG_VERSION,
+  IMAGE_SIZE,
+  GROUPS,
+  SEASONAL_GROUP,
+} from "../src/shared/bake-config.js";
+import { orderSlots, slotKey, fallbackCategory } from "../src/shared/bake-core.js";
 import { SCHEMA_VERSION, validateCatalog, validateManifest } from "../src/shared/schema.js";
 
 export const DEFAULT_BASE = "https://colorverse-image-proxy.daniel-bca.workers.dev";
@@ -71,9 +77,25 @@ export function buildManifest(state, day) {
 // --- buildManifest end ---
 
 // --- buildCatalog start ---
-// description and keywords of every entry are passed through unchanged.
+// description and keywords of every entry are passed through unchanged. Categories
+// come from the state in group order (GROUPS, then seasonal); a group with no entry
+// (an older day) gets the fallback category.
 export function buildCatalog(state, day) {
-  return { schemaVersion: SCHEMA_VERSION, date: day, groups: state.catalog ?? {} };
+  const categories = [...GROUPS, SEASONAL_GROUP].map((group, index) => {
+    const entry = state.categories?.[group.key] ?? fallbackCategory(group);
+    return {
+      key: group.key,
+      group: group.key,
+      title: entry.title,
+      description: entry.description,
+      keywords: entry.keywords,
+      icon: entry.icon,
+      order: index,
+      featured: index < 6,
+      source: entry.source ?? "fallback",
+    };
+  });
+  return { schemaVersion: SCHEMA_VERSION, date: day, categories, groups: state.catalog ?? {} };
 }
 // --- buildCatalog end ---
 

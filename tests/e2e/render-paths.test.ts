@@ -1,89 +1,7 @@
 import { test, expect } from "./fixtures";
 
-// Mock data matching the real live-site site-data.json structure with correct item key patterns.
-// The real data uses keys like "animals_item_1", "fantasy_item_2", etc.
-const mockSiteData = {
-  brand: {
-    name: "ColorVerse",
-    tagline: "Personalized Coloring Pages Made Just for You",
-  },
-  seasonal_gallery: {
-    title: "Autumn Collection",
-    subtitle: "Seasonal coloring pages",
-    description: "Seasonal coloring pages",
-    items: {
-      seasonal_1: {
-        title: "Crisp Maple Umbrellas",
-        description: "A swirl of maple leaves forming a cozy umbrella canopy above the page.",
-      },
-      seasonal_2: {
-        title: "Harvest Moon Lanterns",
-        description:
-          "A moonlit path lined with lanterns and autumn foliage, ready for warm colors.",
-      },
-    },
-  },
-  categories: {
-    animals: {
-      title: "Animal Kingdom",
-      description: "Discover the wonderful world of animals from cute pets to wild creatures.",
-      keywords: ["animals", "wildlife", "pets", "zoo", "creatures"],
-      items: {
-        animals_item_1: {
-          title: "Sunny Puppy Parade",
-          description: "Black-and-white coloring page featuring a friendly puppy.",
-        },
-        animals_item_2: {
-          title: "Whiskered Cat in a Window",
-          description: "A whimsical cat perched on a windowsill.",
-        },
-        animals_item_3: {
-          title: "Bouncy Bunny with Carrot Treasure",
-          description: "A cute bunny sitting upright holding a carrot.",
-        },
-      },
-    },
-    mandalas: {
-      title: "Mandala Meditation",
-      description: "Intricate mandala patterns for mindful coloring.",
-      keywords: ["mandalas", "meditation", "patterns", "zen", "mindfulness"],
-      items: {
-        mandalas_item_1: { title: "Sunburst Simplicity", description: "Simple round mandala." },
-        mandalas_item_2: { title: "Moonlit Petal Halo", description: "Complex round mandala." },
-      },
-    },
-    fantasy: {
-      title: "Fantasy & Magic",
-      description: "Enter magical realms filled with dragons, unicorns, and mystical adventures.",
-      keywords: ["fantasy", "magic", "dragons", "unicorns", "mystical"],
-      items: {
-        fantasy_item_1: {
-          title: "Little Wizard's Wand Charm",
-          description: "A majestic dragon soaring through clouds.",
-        },
-        fantasy_item_2: {
-          title: "Unicorn in a Moonlit Meadow",
-          description: "A unicorn standing on a hill at sunset.",
-        },
-      },
-    },
-    nature: {
-      title: "Nature & Landscapes",
-      description: "Beautiful scenes from nature including forests, mountains, and gardens.",
-      keywords: ["nature", "landscapes", "trees", "flowers", "outdoors"],
-      items: {
-        nature_item_1: {
-          title: "Sunlit Meadow with Wildflowers",
-          description: "A winding path through a dense forest.",
-        },
-        nature_item_2: {
-          title: "Mountain Ridge with a Quiet Lake",
-          description: "A serene lake surrounded by mountains.",
-        },
-      },
-    },
-  },
-};
+// The page renders from the mocked daily archive (tests/e2e/archive-mock.ts): 3 categories,
+// "Animal Friends" (order 0), "Magic Realms" (1) and "Dino Land" (2, not featured).
 
 // i18next-compatible translation object (key = key path)
 const mockTranslations = {
@@ -133,7 +51,6 @@ const mockTranslations = {
 };
 
 test.describe("Render paths end-to-end", () => {
-  test.use({ siteData: mockSiteData });
   test.beforeEach(async ({ page }) => {
     // Set i18n globals BEFORE page scripts execute via addInitScript
     await page.addInitScript(translationsJSON => {
@@ -189,6 +106,83 @@ test.describe("Render paths end-to-end", () => {
     await expect(categoryLinks.first()).toBeVisible({ timeout: 10000 });
     const count = await categoryLinks.count();
     expect(count).toBeGreaterThan(0);
+  });
+
+  test("homepage lists the day's categories in order, featured ones first", async ({ page }) => {
+    await page.goto("/");
+    const featured = page.locator(
+      "section:has(h2:has-text('Featured Categories')) a.category-card"
+    );
+    await expect(featured).toHaveCount(2);
+    await expect(featured.nth(0)).toContainText("Animal Friends");
+    await expect(featured.nth(1)).toContainText("Magic Realms");
+    const all = page.locator("#all-categories a.category-card");
+    await expect(all).toHaveCount(3);
+    await expect(all.nth(0)).toHaveAttribute("href", "#category/animals_pets");
+    await expect(all.nth(1)).toHaveAttribute("href", "#category/fantasy_unicorns");
+    await expect(all.nth(2)).toHaveAttribute("href", "#category/dinosaurs");
+    // icons come from the catalog
+    await expect(all.nth(0).locator("i.fa-paw")).toHaveCount(1);
+    // the footer links the first categories of the day
+    await expect(page.locator("#footer-categories a")).toHaveText([
+      "Animal Friends",
+      "Magic Realms",
+      "Dino Land",
+    ]);
+  });
+
+  test("category page shows the day's items; an item with no image keeps the empty placeholder", async ({
+    page,
+  }) => {
+    const imageRequests: string[] = [];
+    page.on("request", request => {
+      // Nothing is requested from a Worker or an image generator
+      if (/workers\.dev|pollinations/.test(new URL(request.url()).hostname)) {
+        imageRequests.push(request.url());
+      }
+    });
+    await page.goto("/#category/animals_pets");
+    const cards = page.locator("a.category-card[href^='#item/']");
+    await expect(cards).toHaveCount(4);
+    await expect(cards.nth(0)).toContainText("Bouncy Bunny");
+    await expect(page.locator("h1").first()).toContainText("Animal Friends");
+    const turtle = page.locator("a[href*='/shy-turtle']");
+    await expect(turtle).toContainText("Shy Turtle");
+    const turtleSrc = await turtle.locator("img").getAttribute("data-src");
+    expect(turtleSrc).toMatch(/^data:image\/gif/);
+    const puppySrc = await page
+      .locator("a[href*='/sunny-puppy']")
+      .locator("img")
+      .getAttribute("data-src");
+    expect(puppySrc).toMatch(
+      /^https:\/\/colorverse-archive-\d{4}-\d{2}\.pages\.dev\/\d{4}-\d{2}-01\/animals_pets\/sunny-puppy__/
+    );
+    expect(imageRequests).toEqual([]);
+  });
+
+  test("a card's style select lists the styles baked for the subject and swaps its image", async ({
+    page,
+  }) => {
+    await page.goto("/#category/animals_pets");
+    const select = page.locator("select[data-archive-style-select][data-item='sunny-puppy']");
+    await expect(select.locator("option")).toHaveText(["Classic", "Kawaii & Cute"]);
+    // a subject baked in one style offers only that style; one with no image has no select
+    await expect(
+      page.locator("select[data-archive-style-select][data-item='bouncy-bunny'] option")
+    ).toHaveText(["Classic"]);
+    await expect(
+      page.locator("select[data-archive-style-select][data-item='shy-turtle']")
+    ).toHaveCount(0);
+    await select.selectOption("kawaii");
+    const image = page.locator("[data-archive-card]:has(select[data-item='sunny-puppy']) img");
+    await expect(image).toHaveAttribute("data-src", /sunny-puppy__kawaii\.webp$/);
+  });
+
+  test("item page shows the day's title and description", async ({ page }) => {
+    await page.goto("/#item/classic/fantasy_unicorns/moon-unicorn");
+    await expect(page.locator("h1").first()).toHaveText("Moon Unicorn");
+    await expect(page.locator("#main-content")).toContainText("Moon Unicorn in clean line art.");
+    await expect(page.locator("#coloring-image")).toBeVisible();
   });
 
   test("category navigation renders item list", async ({ page }) => {
@@ -293,5 +287,24 @@ test.describe("Render paths end-to-end", () => {
     // The page should show "My Favorite" heading indicating the favorites page
     const body = await page.content();
     expect(body).toContain("My Favorite");
+  });
+});
+
+test.describe("No valid day in the archive", () => {
+  test.use({ archive: null });
+
+  test("shows the empty state instead of a category list", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto("/");
+    await expect(page.locator("[data-empty-state]")).toBeVisible();
+    await expect(page.locator("#main-content")).toContainText("Please check back soon.");
+    await expect(page.locator("#main-content a[href*='#category/']")).toHaveCount(0);
+    await expect(page.locator("#footer-categories li")).toHaveCount(0);
+    await page.goto("/#all-categories");
+    await expect(page.locator("[data-empty-state]")).toBeVisible();
+    await page.goto("/#category/animals_pets");
+    await expect(page.locator("[data-empty-state]")).toBeVisible();
+    expect(errors).toEqual([]);
   });
 });

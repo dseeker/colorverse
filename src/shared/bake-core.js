@@ -9,7 +9,11 @@ import {
   NEURONS_PER_IMAGE,
   TEXT_CAP_NEURONS,
   USABLE_NEURONS,
+  TEXT_VOICES,
+  TEXT_TITLE_PATTERNS,
+  fnv1a,
 } from "./bake-config.js";
+import { CATEGORY_ICON_RE, DEFAULT_CATEGORY_ICON } from "./schema.js";
 
 const ALL_GROUPS = [...GROUPS, SEASONAL_GROUP];
 
@@ -191,7 +195,8 @@ export function imagePromptFor(slot) {
 
 /**
  * Parse and validate one text batch from the model. Accepts a JSON object
- * {"items": {"<subjectId>": {"title", "description", "keywords"?}}}. Reasoning
+ * {"categories": {"<group key>": {"title", "description", "keywords", "icon"}},
+ * "items": {"<subjectId>": {"title", "description", "keywords"?}}}. Reasoning
  * blocks, code fences and any text around the outer braces are stripped first.
  * Results are per subject: valid items, the invalid ids with a reason, and a
  * validCount. `ok` means every expected subject is valid.
@@ -233,11 +238,73 @@ export function sanitizeKeywords(value) {
 }
 // --- sanitizeKeywords end ---
 
+// --- titleWords start ---
+function titleWords(id) {
+  return String(id ?? "")
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1));
+}
+// --- titleWords end ---
+
+/**
+ * Category used when the model gave no valid text for a group. Built only from
+ * the group key and its subject ids (generation data). Icon: DEFAULT_CATEGORY_ICON.
+ */
+// --- fallbackCategory start ---
+export function fallbackCategory(group) {
+  const names = group.subjects.slice(0, 3).map(s => titleWords(s.id).join(" "));
+  return {
+    title: titleWords(group.key).join(" "),
+    description: `Coloring pages of ${names.join(", ")}.`,
+    keywords: String(group.key)
+      .split(/[-_\s]+/)
+      .filter(Boolean),
+    icon: DEFAULT_CATEGORY_ICON,
+    source: "fallback",
+  };
+}
+// --- fallbackCategory end ---
+
+// --- parseCategory start ---
+export function parseCategory(entry, avoidTitles = []) {
+  if (!entry || typeof entry !== "object") {
+    return null;
+  }
+  const { title, description, keywords, icon } = entry;
+  if (typeof title !== "string" || typeof description !== "string" || typeof icon !== "string") {
+    return null;
+  }
+  const t = title.trim();
+  const d = description.trim();
+  if (t.length < 2 || t.length > 40 || d.length < 10 || d.length > 200) {
+    return null;
+  }
+  // A category title that repeats one of yesterday's is invalid (items are not checked).
+  if (avoidTitles.some(avoid => String(avoid).trim().toLowerCase() === t.toLowerCase())) {
+    return null;
+  }
+  if (!CATEGORY_ICON_RE.test(icon.trim())) {
+    return null;
+  }
+  if (!Array.isArray(keywords) || keywords.some(word => typeof word !== "string")) {
+    return null;
+  }
+  const words = keywords.map(word => word.trim().toLowerCase());
+  if (words.length < 2 || words.length > 5 || words.some(w => w.length === 0 || w.length > 30)) {
+    return null;
+  }
+  return { title: t, description: d, keywords: words, icon: icon.trim(), source: "model" };
+}
+// --- parseCategory end ---
+
 // --- parseCatalogBatch start ---
-export function parseCatalogBatch(raw, expectedSubjectIds) {
+export function parseCatalogBatch(raw, expectedSubjectIds, expectedGroupKeys = [], options = {}) {
   const fail = reason => ({
     ok: false,
     items: {},
+    categories: {},
+    invalidCategories: expectedGroupKeys.map(key => ({ key, reason })),
     errors: [reason],
     invalid: expectedSubjectIds.map(id => ({ id, reason })),
     validCount: 0,
@@ -277,9 +344,21 @@ export function parseCatalogBatch(raw, expectedSubjectIds) {
     }
     out[id] = { title, description, keywords: sanitizeKeywords(entry.keywords), source: "model" };
   }
+  const categories = {};
+  const invalidCategories = [];
+  for (const key of expectedGroupKeys) {
+    const parsed = parseCategory(data.categories?.[key], options.avoidTitles ?? []);
+    if (parsed) {
+      categories[key] = parsed;
+    } else {
+      invalidCategories.push({ key, reason: "invalid or missing category" });
+    }
+  }
   return {
     ok: invalid.length === 0,
     items: out,
+    categories,
+    invalidCategories,
     errors: invalid.map(({ id, reason }) => `${id}: ${reason}`),
     invalid,
     validCount: expectedSubjectIds.length - invalid.length,
@@ -316,8 +395,12 @@ export function canSpendText(textSpent, estimate = 86, cap = TEXT_CAP_NEURONS) {
 export function textSystemPrompt() {
   return (
     "You write catalog entries for a children's and adult coloring-page site. " +
-    'Reply with ONLY a JSON object, no other text: {"items": {"<subjectId>": {"title": "...", "description": "...", "keywords": ["...", "..."]}}}. ' +
-    "Include every subjectId you are given, exactly as written. " +
+    'Reply with ONLY one JSON object, no other text: {"categories": {"<group key>": {"title": "...", "description": "...", "keywords": ["...", "..."], "icon": "fas fa-..."}}, "items": {"<subjectId>": {"title": "...", "description": "...", "keywords": ["...", "..."]}}}. ' +
+    "Include every group key and every subjectId you are given, exactly as written. " +
+    'Category title: a short name for the category, 2 to 40 characters, for example "Animals and Pets" or "Fantasy and Unicorns". ' +
+    "Category description: one sentence of 10 to 25 words. " +
+    "Category keywords: 2 to 5 short lowercase words. " +
+    'Category icon: a Font Awesome 5 solid class of the form "fas fa-<name>", for example "fas fa-paw". ' +
     "Title: creative, evocative and specific to the subject, 2 to 6 words. " +
     'Never use generic words such as "Coloring Page" or "Sample". ' +
     'Good titles: "Brave Little Roadster", "Big Rig at Sunset Dock", "Wind-Skimming Jetliner". ' +
@@ -328,15 +411,75 @@ export function textSystemPrompt() {
 }
 // --- textSystemPrompt end ---
 
+/**
+ * Voice and title pattern for one text batch of one day. Deterministic: the same
+ * day and batch index always give the same pair (no Math.random).
+ */
+// --- textVariantFor start ---
+export function textVariantFor(day, batchIndex) {
+  return {
+    voice: TEXT_VOICES[fnv1a(`voice|${day}|${batchIndex}`) % TEXT_VOICES.length],
+    pattern:
+      TEXT_TITLE_PATTERNS[fnv1a(`pattern|${day}|${batchIndex}`) % TEXT_TITLE_PATTERNS.length],
+  };
+}
+// --- textVariantFor end ---
+
+/**
+ * Titles and keywords already used today (earlier batches), lowercase, distinct.
+ */
+// --- usedWordsFromState start ---
+export function usedWordsFromState(state, limit = 80) {
+  const out = [];
+  const add = value => {
+    const word = String(value ?? "")
+      .trim()
+      .toLowerCase();
+    if (word && !out.includes(word)) {
+      out.push(word);
+    }
+  };
+  for (const entry of Object.values(state?.categories ?? {})) {
+    add(entry.title);
+    (entry.keywords ?? []).forEach(add);
+  }
+  for (const group of Object.values(state?.catalog ?? {})) {
+    for (const entry of Object.values(group)) {
+      add(entry.title);
+      (entry.keywords ?? []).forEach(add);
+    }
+  }
+  return out.slice(0, limit);
+}
+// --- usedWordsFromState end ---
+
 // --- textUserPrompt start ---
-export function textUserPrompt(groups) {
+export function textUserPrompt(
+  groups,
+  { day, batchIndex = 0, usedWords = [], avoidTitles = [] } = {}
+) {
   const lines = [];
+  if (day) {
+    const { voice, pattern } = textVariantFor(day, batchIndex);
+    lines.push(`Write every title and description in a ${voice} voice.`);
+    lines.push(`Item titles follow this pattern: ${pattern}.`);
+  }
+  if (usedWords.length > 0) {
+    lines.push(
+      `Already used today, do not repeat any of these titles or keywords: ${usedWords.join(", ")}.`
+    );
+  }
+  lines.push("Titles and keywords must not repeat within your own reply either.");
+  if (avoidTitles.length > 0) {
+    lines.push(`Avoid these exact category titles: ${avoidTitles.join(", ")}.`);
+  }
   for (const group of groups) {
-    lines.push(`Category: ${group.title}`);
+    lines.push(`Group key "${group.key}", category: ${group.title}`);
     for (const subject of group.subjects) {
       lines.push(`- subjectId "${subject.id}": ${subject.prompt}`);
     }
   }
+  lines.push("Every group key above must appear in categories.");
   lines.push("Every subjectId above must appear in items.");
   return lines.join("\n");
 }

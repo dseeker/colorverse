@@ -4,8 +4,18 @@
  * (src/services/dailySet.js) and by scripts/bake-pull.js before it writes.
  * Both return { ok, errors }; errors are short readable strings.
  */
-export const SCHEMA_VERSION = 1;
+import { GROUPS, SEASONAL_GROUP } from "./bake-config.js";
 
+export const SCHEMA_VERSION = 2;
+
+/**
+ * Icon used for a category the model did not describe. A Font Awesome 5 solid class.
+ */
+export const DEFAULT_CATEGORY_ICON = "fas fa-palette";
+
+export const CATEGORY_ICON_RE = /^fas fa-[a-z0-9-]+$/;
+
+const ALL_GROUP_KEYS = [...GROUPS, SEASONAL_GROUP].map(g => g.key);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const STATUSES = ["ok", "absent", "pending"];
 const SOURCES = ["model", "fallback"];
@@ -17,13 +27,15 @@ function isPlainObject(value) {
 // --- isPlainObject end ---
 
 // --- checkVersion start ---
-function checkVersion(obj, errors) {
+function checkVersion(obj, errors, accepted = [SCHEMA_VERSION]) {
   if (!isPlainObject(obj)) {
     errors.push("not an object");
     return false;
   }
-  if (obj.schemaVersion !== SCHEMA_VERSION) {
-    errors.push(`schemaVersion ${JSON.stringify(obj.schemaVersion)} is not ${SCHEMA_VERSION}`);
+  if (!accepted.includes(obj.schemaVersion)) {
+    errors.push(
+      `schemaVersion ${JSON.stringify(obj.schemaVersion)} is not ${accepted.join(" or ")}`
+    );
     return false;
   }
   return true;
@@ -54,12 +66,54 @@ function validateCatalogEntry(entry, where, errors) {
 }
 // --- validateCatalogEntry end ---
 
+// --- validateCategory start ---
+function validateCategory(entry, where, errors) {
+  if (!isPlainObject(entry)) {
+    errors.push(`${where} is not an object`);
+    return;
+  }
+  for (const field of ["key", "title", "description"]) {
+    if (typeof entry[field] !== "string" || entry[field].length === 0) {
+      errors.push(`${where}.${field} must be a non-empty string`);
+    }
+  }
+  if (typeof entry.group !== "string" || !ALL_GROUP_KEYS.includes(entry.group)) {
+    errors.push(`${where}.group must be a known group key`);
+  }
+  if (
+    !Array.isArray(entry.keywords) ||
+    entry.keywords.length < 1 ||
+    entry.keywords.length > 6 ||
+    entry.keywords.some(word => typeof word !== "string")
+  ) {
+    errors.push(`${where}.keywords must be an array of 1 to 6 strings`);
+  }
+  if (typeof entry.icon !== "string" || !CATEGORY_ICON_RE.test(entry.icon)) {
+    errors.push(`${where}.icon must look like "fas fa-name"`);
+  }
+  if (!Number.isInteger(entry.order)) {
+    errors.push(`${where}.order must be an integer`);
+  }
+  if (typeof entry.featured !== "boolean") {
+    errors.push(`${where}.featured must be a boolean`);
+  }
+  if (entry.source !== undefined && !SOURCES.includes(entry.source)) {
+    errors.push(`${where}.source must be "model" or "fallback"`);
+  }
+}
+// --- validateCategory end ---
+
 // --- validateCatalog start ---
 export function validateCatalog(obj) {
   const errors = [];
   if (!checkVersion(obj, errors)) {
     return { ok: false, errors };
   }
+  if (!Array.isArray(obj.categories)) {
+    errors.push("categories must be an array");
+    return { ok: false, errors };
+  }
+  obj.categories.forEach((entry, index) => validateCategory(entry, `categories[${index}]`, errors));
   if (!isPlainObject(obj.groups)) {
     errors.push("groups must be an object");
     return { ok: false, errors };
@@ -80,7 +134,7 @@ export function validateCatalog(obj) {
 // --- validateManifest start ---
 export function validateManifest(obj) {
   const errors = [];
-  if (!checkVersion(obj, errors)) {
+  if (!checkVersion(obj, errors, [1, SCHEMA_VERSION])) {
     return { ok: false, errors };
   }
   if (typeof obj.date !== "string" || !DATE_RE.test(obj.date)) {

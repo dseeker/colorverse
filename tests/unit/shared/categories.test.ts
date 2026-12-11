@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { CATEGORIES, contentCategories, categoryByKey } from "../../../src/shared/categories.js";
 import { GROUPS, SEASONAL_GROUP } from "../../../src/shared/bake-config.js";
-import { CATEGORY_GROUPS } from "../../../src/services/dailySet.js";
 
+// Kept only for workers/shared/constants.js (the Worker /data route). The browser reads
+// categories from the day's catalog.json.
 describe("src/shared/categories.js", () => {
   it("has 25 content categories plus the seasonal pseudo-category, with unique keys and order", () => {
     expect(contentCategories()).toHaveLength(25);
@@ -33,13 +34,5 @@ describe("src/shared/categories.js", () => {
     for (const group of mapped) {
       expect(groupKeys).toContain(group);
     }
-  });
-
-  it("derives dailySet CATEGORY_GROUPS from the list (memes and spicy_bold unmapped)", () => {
-    expect(CATEGORY_GROUPS.animals).toBe("animals_pets");
-    expect(CATEGORY_GROUPS.seasonal).toBe("seasonal");
-    expect(CATEGORY_GROUPS.memes).toBeUndefined();
-    expect(CATEGORY_GROUPS.spicy_bold).toBeUndefined();
-    expect(Object.keys(CATEGORY_GROUPS)).toHaveLength(24);
   });
 });

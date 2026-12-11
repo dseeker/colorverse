@@ -1,28 +1,34 @@
 /**
- * Archive image source for the gallery (prebake-plan-v4 frontend). Loads the
- * newest baked day from the monthly Cloudflare Pages archive and maps a site
- * item to a baked slot. There is no UI here: src/app.js keeps the category and
- * item layout and only asks this module for an image URL and a per-item style.
- * The rules are pure and tested in src/shared/archive-view.js; the fallback
- * ladder is in src/shared/fallback.js.
+ * The only data source of the page (DATA-PLAN, owner rule 2026-12-11). Loads the
+ * newest valid baked day from the monthly Cloudflare Pages archive: its
+ * catalog.json (categories, titles, descriptions, keywords, icons) and its
+ * manifest.json (images). There is no UI here: src/app.js builds its site data
+ * with buildSiteData() from the loaded day and asks this module for an image URL
+ * and a per-item style. The rules are pure and tested in src/shared/archive-view.js
+ * and src/shared/site-model.js; the fallback ladder is in src/shared/fallback.js.
  *
- * Nothing here calls a paid API. If the archive does not answer, app.js keeps
- * the existing Worker /image path.
+ * Nothing here calls a paid API. If the archive has no valid day, the page shows
+ * its empty state.
  */
 import { resolveSlot, styleDisplayName } from "../shared/fallback.js";
 import * as view from "../shared/archive-view.js";
-import { CATEGORIES } from "../shared/categories.js";
+import { buildSiteData } from "../shared/site-model.js";
 import { validateCatalog, validateManifest } from "../shared/schema.js";
+
+export {
+  buildSiteData,
+  itemTitle,
+  itemDescription,
+  itemKeywords,
+  orderedCategoryKeys,
+  featuredCategoryKeys,
+  categoryIcon,
+  searchTermsFromCategories,
+} from "../shared/site-model.js";
 
 // In-memory caches for the page session: one manifest per day, one index per month.
 const dayCache = new Map();
 const indexCache = new Map();
-
-// Site category key -> bake group key, derived from src/shared/categories.js.
-// Categories with no group (memes, spicy_bold) are absent and pick a subject from every baked group.
-export const CATEGORY_GROUPS = Object.fromEntries(
-  CATEGORIES.filter(category => category.group).map(category => [category.key, category.group])
-);
 
 // --- utcToday start ---
 export function utcToday(now = new Date()) {
@@ -54,10 +60,11 @@ function warnOnce(message) {
 // --- warnOnce end ---
 
 // --- loadDay start ---
-// manifest.json is fetched once per day and kept in memory. The catalog is optional.
-// A manifest that fails validation (or has an unknown schemaVersion) makes the day
-// unavailable (error with status 0, so the fallback runs); a catalog that fails
-// validation is dropped and the manifest still loads.
+// manifest.json and catalog.json are fetched once per day and kept in memory. A
+// manifest that fails validation (or has an unknown schemaVersion) makes the day
+// unavailable (error with status 0); a catalog that is missing or fails validation
+// is null, so the day can still serve images (the L3 history rung) but is not a
+// valid day for the page (see isUsableDay).
 export function loadDay(date) {
   if (!dayCache.has(date)) {
     const promise = Promise.all([
@@ -100,10 +107,18 @@ export function loadIndex(date) {
 }
 // --- loadIndex end ---
 
+// --- isUsableDay start ---
+// A valid day for the page: a baked image, a catalog that passed validateCatalog
+// (schemaVersion 2) and at least one category with items.
+export function isUsableDay(day) {
+  return Boolean(day && day.catalog && view.hasBakedPages(day.manifest) && buildSiteData(day));
+}
+// --- isUsableDay end ---
+
 // --- loadTodaySet start ---
-// The newest baked day in the month's index (on or before today). Going through the
+// The newest valid day in the month's index (on or before today). Going through the
 // index first avoids a 404 for a day that is not baked yet. Only when the index is
-// unavailable is today's manifest tried directly.
+// unavailable is today's day tried directly.
 export async function loadTodaySet(today = utcToday()) {
   let index = null;
   try {
@@ -112,10 +127,14 @@ export async function loadTodaySet(today = utcToday()) {
     index = null;
   }
   if (!index) {
-    return loadDay(today);
+    const day = await loadDay(today);
+    if (!isUsableDay(day)) {
+      throw new Error(`${today} is not a valid day`);
+    }
+    return day;
   }
-  // Newest first: a day whose manifest is invalid or has no baked pages is skipped,
-  // so an old or empty day cannot hide the newest good one.
+  // Newest first: a day whose manifest or catalog is invalid, or that has no baked
+  // pages, is skipped, so an old or empty day cannot hide the newest good one.
   const candidates = view
     .daysInIndex(index)
     .filter(date => date <= today)
@@ -123,7 +142,7 @@ export async function loadTodaySet(today = utcToday()) {
   for (const date of candidates) {
     try {
       const day = await loadDay(date);
-      if (view.hasBakedPages(day.manifest)) {
+      if (isUsableDay(day)) {
         return day;
       }
     } catch {
@@ -160,39 +179,25 @@ export function hashText(text) {
 // --- hashText end ---
 
 // --- loadArchiveDay start ---
-// The newest baked day, or null when the archive is unreachable or has no baked page.
+// The newest valid day, or null when the archive is unreachable or has none.
 export async function loadArchiveDay(today = utcToday()) {
   try {
-    const day = await loadTodaySet(today);
-    return view.hasBakedPages(day.manifest) ? day : null;
+    return await loadTodaySet(today);
   } catch (err) {
-    console.warn(`[archive] unavailable, using the Worker image path: ${err.message}`);
+    console.warn(`[archive] no valid day: ${err.message}`);
     return null;
   }
 }
 // --- loadArchiveDay end ---
 
 // --- slotForItem start ---
-// Maps a site item to a baked subject. An item whose key is a subject id uses it;
-// otherwise the subject is picked from the category's group by hashing the item key.
-export function slotForItem(manifest, categoryKey, itemKey) {
-  const ok = (manifest?.slots ?? []).filter(row => row.status === "ok");
-  const groupKey = CATEGORY_GROUPS[categoryKey];
-  const pool = groupKey ? ok.filter(row => row.group === groupKey) : ok;
-  const ids = [
-    ...new Set((pool.length > 0 ? pool : ok).map(row => `${row.group}/${row.subjectId}`)),
-  ];
-  if (ids.length === 0) {
-    return null;
-  }
-  ids.sort();
-  const exact = ids.find(id => id.endsWith(`/${itemKey}`));
-  const picked = exact ?? ids[hashText(`${categoryKey}/${itemKey}`) % ids.length];
-  const [group, subjectId] = [
-    picked.slice(0, picked.indexOf("/")),
-    picked.slice(picked.indexOf("/") + 1),
-  ];
-  return { groupKey: group, subjectId };
+// The baked subject of an item: its group and subject id when the manifest has at
+// least one ok slot for it, otherwise null (the item has no image today).
+export function slotForItem(manifest, groupKey, subjectId) {
+  const baked = (manifest?.slots ?? []).some(
+    row => row.status === "ok" && row.group === groupKey && row.subjectId === subjectId
+  );
+  return baked ? { groupKey, subjectId } : null;
 }
 // --- slotForItem end ---
 
@@ -222,15 +227,14 @@ export function pickMixedStyle(styles, date, itemKey) {
 
 // --- resolveItemImage start ---
 // Style and archive URL for one item. `selection` is view.MIXED or a style key.
-// url is null when the archive has nothing for it (L5 with no placeholder): the
-// caller then keeps the Worker path with the returned style. A paid-only style
-// is locked: no URL, nothing requested.
-export function resolveItemImage({ days, categoryKey, itemKey, selection }) {
+// url is null when the day has no image for the item: the caller then shows its
+// empty placeholder. A paid-only style is locked: no URL, nothing requested.
+export function resolveItemImage({ days, groupKey, subjectId, selection }) {
   const today = days[0];
-  const slot = today ? slotForItem(today.manifest, categoryKey, itemKey) : null;
+  const slot = today && groupKey ? slotForItem(today.manifest, groupKey, subjectId) : null;
   const style =
     selection === view.MIXED
-      ? pickMixedStyle(bakedStyles(today?.manifest, slot), today?.date ?? utcToday(), itemKey)
+      ? pickMixedStyle(bakedStyles(today?.manifest, slot), today?.date ?? utcToday(), subjectId)
       : selection;
   if (view.isPaidOnlyStyle(style)) {
     return { style, locked: true, url: null, level: null, tag: null };
@@ -243,84 +247,11 @@ export function resolveItemImage({ days, categoryKey, itemKey, selection }) {
     groupKey: slot.groupKey,
     subjectId: slot.subjectId,
     style,
-    siblings: view.siblingIds(slot.groupKey),
+    siblings: [], // no L4: an item with no image shows the empty placeholder, not another subject
   });
   return { style, locked: false, url: result.url, level: result.level, tag: result.tag };
 }
 // --- resolveItemImage end ---
-
-// --- hasArchiveGroup start ---
-// True when the category has a bake group. Others (memes, spicy_bold) are hidden
-// from the lists while the archive is live.
-export function hasArchiveGroup(categoryKey) {
-  return Object.hasOwn(CATEGORY_GROUPS, categoryKey);
-}
-// --- hasArchiveGroup end ---
-
-// --- archiveCategoryItems start ---
-// The items of a category page in archive mode: the subjects of the category's
-// group that have at least one ok slot in this day's manifest, in subject-id
-// order. The routing key of an item is its subjectId. [] for an unmapped category.
-export function archiveCategoryItems(manifest, categoryKey, catalog = null) {
-  const groupKey = Object.hasOwn(CATEGORY_GROUPS, categoryKey)
-    ? CATEGORY_GROUPS[categoryKey]
-    : null;
-  if (!groupKey) {
-    return [];
-  }
-  const ids = new Set(
-    (manifest?.slots ?? [])
-      .filter(row => row.status === "ok" && row.group === groupKey)
-      .map(row => row.subjectId)
-  );
-  return [...ids].sort().map(subjectId => ({
-    groupKey,
-    subjectId,
-    title: itemTitle(catalog, groupKey, subjectId),
-    description: itemDescription(catalog, groupKey, subjectId),
-    keywords: itemKeywords(catalog, groupKey, subjectId),
-  }));
-}
-// --- archiveCategoryItems end ---
-
-// --- itemTitle start ---
-// The model's title when the bake produced one (source "model"); otherwise a
-// readable name from the subject id. Older catalogs hold cut-off fallback titles,
-// which have no source and are never shown.
-export function itemTitle(catalog, groupKey, subjectId) {
-  const entry = catalog?.groups?.[groupKey]?.[subjectId];
-  if (entry?.source === "model" && typeof entry.title === "string" && entry.title.trim()) {
-    return entry.title.trim();
-  }
-  return view.titleFromSubjectId(subjectId);
-}
-// --- itemTitle end ---
-
-// --- itemDescription start ---
-// The model's description when the bake produced one (source "model"), otherwise null.
-export function itemDescription(catalog, groupKey, subjectId) {
-  const entry = catalog?.groups?.[groupKey]?.[subjectId];
-  if (
-    entry?.source === "model" &&
-    typeof entry.description === "string" &&
-    entry.description.trim()
-  ) {
-    return entry.description.trim();
-  }
-  return null;
-}
-// --- itemDescription end ---
-
-// --- itemKeywords start ---
-// The model's keywords (source "model"), otherwise [].
-export function itemKeywords(catalog, groupKey, subjectId) {
-  const entry = catalog?.groups?.[groupKey]?.[subjectId];
-  if (entry?.source === "model" && Array.isArray(entry.keywords)) {
-    return entry.keywords.filter(word => typeof word === "string" && word.trim());
-  }
-  return [];
-}
-// --- itemKeywords end ---
 
 // --- cardStyleOptions start ---
 // Options of the per-card style select: the free styles baked for this subject
@@ -366,7 +297,7 @@ export function resolveCardImage({ days, groupKey, subjectId, selection, overrid
     groupKey,
     subjectId,
     style,
-    siblings: view.siblingIds(groupKey),
+    siblings: [], // no L4: an item with no image shows the empty placeholder, not another subject
   });
   let shown = style;
   if (result.level === 2) {

@@ -18,7 +18,7 @@
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://dseeker.github.io/colorverse/">
     <meta property="og:title" content="ColorVerse - Free Coloring Pages for Kids">
-    <meta property="og:description" content="Download free printable coloring pages for kids. Animals, fantasy, mandalas, and more! Perfect for parents and teachers.">
+    <meta property="og:description" content="Download free printable coloring pages for kids. New pages every day! Perfect for parents and teachers.">
     <meta property="og:image" content="https://dseeker.github.io/colorverse/assets/og-image.jpg">
     <meta property="og:site_name" content="ColorVerse">
     <meta property="og:locale" content="en_US">
@@ -27,7 +27,7 @@
     <meta property="twitter:card" content="summary_large_image">
     <meta property="twitter:url" content="https://dseeker.github.io/colorverse/">
     <meta property="twitter:title" content="ColorVerse - Free Coloring Pages for Kids">
-    <meta property="twitter:description" content="Download free printable coloring pages for kids. Animals, fantasy, mandalas, and more! Perfect for parents and teachers.">
+    <meta property="twitter:description" content="Download free printable coloring pages for kids. New pages every day! Perfect for parents and teachers.">
     <meta property="twitter:image" content="https://dseeker.github.io/colorverse/assets/og-image.jpg">
     
     <!-- Canonical URL -->
@@ -1413,14 +1413,7 @@
                 </div>
                 <div>
                     <h3 class="text-lg font-bold mb-3" data-i18n="footer.categories">Categories</h3>
-                    <ul class="text-sm space-y-2">
-                        <li><a href="#category/animals" class="hover:text-primary-300 transition-colors">Animals</a>
-                        </li>
-                        <li><a href="#category/mandalas" class="hover:text-primary-300 transition-colors">Mandalas</a>
-                        </li>
-                        <li><a href="#category/fantasy" class="hover:text-primary-300 transition-colors">Fantasy</a>
-                        </li>
-                    </ul>
+                    <ul id="footer-categories" class="text-sm space-y-2"></ul>
                 </div>
                 <div>
                     <h3 class="text-lg font-bold mb-3" data-i18n="footer.social">Connect</h3>
@@ -1485,24 +1478,9 @@
             } catch (_) { return ''; }
         }
         // API configuration
-        // Image generation routes through the deployed Cloudflare Worker (workers/image-proxy)
-        // via IMAGE_PROXY_URL. The worker injects the sk_* server-side, so no key ships to the
-        // client. The POLLINATIONS_API_KEY + USE_POLLINATIONS_API_KEY flag below are a fallback
-        // path for client-side keying (only enable if the worker is unavailable); both are empty
-        // / off by default. A pre-commit hook (.husky/pre-commit) blocks plaintext sk_*/pk_*
-        // from being committed.
+        // The page reads its content only from the daily archive (catalog.json and
+        // manifest.json). These are the remaining runtime settings.
         window._env = window._env || {
-            POLLINATIONS_API_KEY: '',
-            USE_POLLINATIONS_API_KEY: false,
-            CONTENT_API_URL: 'https://colorverse-content-api.daniel-bca.workers.dev',
-            IMAGE_PROXY_URL: 'https://colorverse-image-proxy.daniel-bca.workers.dev',
-            DATA_URL: 'https://colorverse-image-proxy.daniel-bca.workers.dev/data',
-            // Worker-centric image + catalog mode (Round 2):
-            // true = fetch /catalog from content-api (CONTENT_API_URL) +
-            // request images through image-proxy /image (server-side model
-            // fallback chain + API key). OFF until Phase 3 deploy/prime/flip;
-            // when off, all client behavior is identical to the legacy path.
-            WORKER_IMAGE_MODE: true,
             // Analytics is OFF by default. Flip ENABLE_ANALYTICS to true and
             // set ANALYTICS_ENDPOINT to collect events. See docs/ANALYTICS.md.
             ENABLE_ANALYTICS: false,
@@ -1513,11 +1491,8 @@
             // ANALYTICS_ADMIN_TOKEN secret.
             ANALYTICS_DASHBOARD_TOKEN: '',
         };
-        window.__COLORVERSE_STATIC__ = true;
-        window.__COLORVERSE_DATA_URL__ = 'https://colorverse-image-proxy.daniel-bca.workers.dev/data?v=2';
     </script>
     <!-- Load Site Data and App Logic -->
-    <script src="src/modules/aiProviders.js"></script>
     <script src="src/services/seoManager.js"></script>
     <script src="src/services/analyticsManager.js"></script>
     <!-- Search Manager. Must stay type="module": the file ends with
@@ -1527,14 +1502,12 @@
          runs before the deferred DOMContentLoaded handler in app.js. -->
     <script type="module" src="src/services/searchManager.js"></script>
     <script src="src/app.js"></script>
-    <!-- Shared modules for the classic app.js: the style list and the category list
-         (DATA-PLAN decisions 2 and 3). Module scripts run before DOMContentLoaded,
-         which is when app.js reads window.CV_STYLES and window.CV_CATEGORIES. -->
+    <!-- Shared module for the classic app.js: the style list (DATA-PLAN decision 3).
+         Module scripts run before DOMContentLoaded, which is when app.js reads
+         window.CV_STYLES. Categories come from the day's catalog, not from here. -->
     <script type="module">
         import { COLORING_STYLES } from "./src/shared/prompts.js";
-        import { CATEGORIES } from "./src/shared/categories.js";
         window.CV_STYLES = COLORING_STYLES;
-        window.CV_CATEGORIES = CATEGORIES;
         window.cvModulesReady = Promise.resolve();
     </script>
 
