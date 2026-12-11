@@ -26,6 +26,7 @@ import {
   slotKey,
   imagePromptFor,
   parseCatalogBatch,
+  fallbackCategory,
   textBatches,
   canSpendText,
   textSystemPrompt,
@@ -73,6 +74,7 @@ export function freshState(day) {
     spent: 0,
     calls: 0,
     catalog: {},
+    categories: {},
     slots: {},
     updatedAt: null,
   };
@@ -250,6 +252,7 @@ export async function callText(env, batch) {
 export function fillGroupsFromFallback(state, batch) {
   for (const group of batch) {
     state.catalog[group.key] = Object.fromEntries(group.subjects.map(s => [s.id, fallbackText(s)]));
+    state.categories = { ...state.categories, [group.key]: fallbackCategory(group) };
   }
 }
 // --- fillGroupsFromFallback end ---
@@ -263,8 +266,10 @@ export function recordTextError(state, batchIndex, message) {
 // --- recordTextError end ---
 
 // --- applyTextBatch start ---
-export function applyTextBatch(state, batch, items) {
+export function applyTextBatch(state, batch, items, categories = {}) {
+  state.categories = state.categories ?? {};
   for (const group of batch) {
+    state.categories[group.key] = categories[group.key] ?? fallbackCategory(group);
     state.catalog[group.key] = Object.fromEntries(
       group.subjects.map(s => [s.id, items[s.id] ?? fallbackText(s)])
     );
@@ -286,11 +291,16 @@ export async function runTextStep(env, state) {
   state.spent += BAKE_TEXT_CALL_ESTIMATE;
   let parsed;
   try {
-    parsed = parseCatalogBatch(await callText(env, batch), expected);
+    parsed = parseCatalogBatch(
+      await callText(env, batch),
+      expected,
+      batch.map(g => g.key)
+    );
   } catch (err) {
     parsed = {
       ok: false,
       items: {},
+      categories: {},
       errors: [err.message],
       invalid: [],
       validCount: 0,
@@ -303,7 +313,7 @@ export async function runTextStep(env, state) {
   }
   const accepted = parsed.validCount >= expected.length * BAKE_TEXT_ACCEPT_RATIO;
   if (accepted || attempts >= TEXT_BATCH_ATTEMPTS) {
-    applyTextBatch(state, batch, parsed.items);
+    applyTextBatch(state, batch, parsed.items, parsed.categories);
     state.textDone.push(batchIndex);
     let outcome = "ok";
     if (parsed.validCount === 0) {
@@ -417,7 +427,7 @@ export function statusPayload(state) {
     const row = state.slots[slotKey(slot)];
     return row && (row.status === "ok" || row.status === "absent");
   });
-  return { ...state, complete, plannedImages: planned.length };
+  return { ...state, categories: state.categories ?? {}, complete, plannedImages: planned.length };
 }
 // --- statusPayload end ---
 
@@ -458,7 +468,7 @@ export function redactStatus(payload) {
     })
   );
   const textErrors = (payload.textErrors ?? []).map(e => String(e).slice(0, 160));
-  return { ...payload, slots, textErrors };
+  return { ...payload, slots, textErrors, categories: payload.categories ?? {} };
 }
 // --- redactStatus end ---
 
@@ -483,6 +493,7 @@ export async function rerunTextRoute(request, url, env, cors) {
   state.textAttempts = {};
   state.textErrors = [];
   state.catalog = {};
+  state.categories = {};
   state.textSpent = 0;
   await saveState(env.IMAGE_CACHE, state, new Date());
   return json(
