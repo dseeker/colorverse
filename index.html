@@ -118,39 +118,6 @@
             }
         }
 
-        /* Cache status indicator */
-        #cache-status-indicator {
-            font-size: 0.75rem;
-            transition: all 0.3s ease-in-out;
-            animation: slideIn 0.3s ease-out;
-        }
-        
-        @keyframes slideIn {
-            from {
-                opacity: 0;
-                transform: translateX(10px);
-            }
-            to {
-                opacity: 1;
-                transform: translateX(0);
-            }
-        }
-        
-        #cache-status-indicator.hidden {
-            animation: slideOut 0.3s ease-in;
-        }
-        
-        @keyframes slideOut {
-            from {
-                opacity: 1;
-                transform: translateX(0);
-            }
-            to {
-                opacity: 0;
-                transform: translateX(10px);
-            }
-        }
-
         /* Image loading styles */
         .image-loading-indicator {
             z-index: 10;
@@ -546,8 +513,28 @@
         /* ---- Audit fixes (responsive, touch targets, dark mode) ---- */
         /* Content offset follows the measured header height (--header-h, set by app.js) */
         :root { --header-h: 3.5rem; }
-        @media (min-width: 640px) { :root { --header-h: 5rem; } }
+        @media (min-width: 768px) { :root { --header-h: 4.5rem; } }
         #page-container { padding-top: var(--header-h); }
+
+        /* --- Header search and menu layout --- */
+        /* Phones: the search field is a full-width bar under the header, opened by #search-toggle */
+        #header-search { display: none; }
+        #header-search.open {
+            display: block; position: absolute; left: 0; right: 0; top: 100%;
+            padding: 8px; background: linear-gradient(to right, #06b6d4, #3b82f6);
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+        }
+        /* Tablet and desktop: inline, shrinks before the buttons do */
+        @media (min-width: 768px) {
+            #header-search, #header-search.open {
+                display: block; position: static; padding: 0; background: none; box-shadow: none;
+                flex: 0 1 18rem; min-width: 0;
+            }
+        }
+        #main-menu[hidden] { display: none; }
+        #main-menu { max-width: 90vw; max-height: 80vh; overflow-y: auto; }
+        /* The app marks the active theme with white text; on the light panel use a solid accent */
+        #main-menu .theme-seg button.font-bold { background: #0284c7 !important; color: #fff !important; }
 
         /* Decorative splashes must never widen the page */
         .paint-splash { position: fixed; pointer-events: none; }
@@ -571,16 +558,12 @@
 
         /* Phones: header fits the width, targets are at least 44x44, title above image */
         @media (max-width: 640px), (max-height: 480px) and (pointer: coarse) {
-            header .container { flex-wrap: wrap; row-gap: 4px; }
-            header nav .order-2 > * { margin-left: 0; margin-right: 4px; }
-            header nav .order-2 > :last-child { margin-right: 0; }
             header a, header button, header select {
                 min-width: 44px; min-height: 44px;
                 display: inline-flex; align-items: center; justify-content: center;
             }
-            header #cache-status-indicator { min-height: 44px; }
-            header .relative > select { padding-right: 2rem; }
-            header #language-selector { width: 48px; }
+            header #header-search input { min-height: 44px; }
+            header #search-btn { min-width: 44px; min-height: 44px; }
 
             div.carousel { padding-bottom: 3.75rem; }
             #carousel-prev, #carousel-next {
@@ -713,10 +696,10 @@
 
     <div id="page-container" class="flex-grow pt-14 sm:pt-20">
         <!-- Increased padding-top to prevent breadcrumbs from being cut off -->
-        <header class="bg-gradient-to-r from-cyan-500 to-blue-500 p-2 sm:p-4 shadow-md fixed top-0 left-0 right-0 z-50 overflow-hidden">
-            <div class="container mx-auto flex justify-between items-center">
-                <div class="flex items-center">
-                    <div class="mr-3 hidden sm:block" aria-hidden="true">
+        <header class="bg-gradient-to-r from-cyan-500 to-blue-500 px-2 py-1 md:px-4 md:py-2 shadow-md fixed top-0 left-0 right-0 z-50">
+            <div class="container mx-auto flex flex-nowrap justify-between items-center gap-2">
+                <div class="flex items-center min-w-0 shrink">
+                    <div class="mr-3 hidden sm:block shrink-0" aria-hidden="true">
                         <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
                             <circle cx="20" cy="20" r="18" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2" />
                             <path
@@ -729,132 +712,130 @@
                             <path d="M20 28C15.582 28 12 24.418 12 20H8C8 26.627 13.373 32 20 32V28Z" fill="#9F7AEA" />
                         </svg>
                     </div>
-                    <div>
-                        <div class="text-lg sm:text-3xl font-bold">
+                    <div class="min-w-0">
+                        <div class="text-lg sm:text-2xl lg:text-3xl font-bold leading-tight whitespace-nowrap">
                             <a href="#" class="flex items-center">
                                 ColorVerse
                                 <span class="ml-1 text-xs bg-yellow-400 text-black px-1.5 py-0.5 rounded-full hidden sm:inline-block">Beta</span>
                             </a>
                         </div>
-                        <p class="text-xs sm:text-sm mt-1 opacity-90 hidden sm:block" data-i18n="app.tagline">Personalized Coloring Pages Made Just for You</p>
+                        <p class="text-sm leading-tight opacity-90 hidden lg:block whitespace-nowrap overflow-hidden text-ellipsis" data-i18n="app.tagline">Personalized Coloring Pages Made Just for You</p>
                     </div>
                 </div>
-                <nav aria-label="Main" class="flex flex-wrap items-center justify-end">
-                    <!-- Search Bar (desktop only) -->
-                    <div class="relative mr-4 hidden md:block order-1">
-                        <input type="text" id="search-input"
-                            placeholder="Search coloring pages..."
-                            data-i18n-placeholder="nav.search_placeholder"
-                            class="bg-white bg-opacity-20 text-white placeholder-gray-200 rounded-lg px-4 py-2 pr-10 border-none focus:outline-none focus:ring-2 focus:ring-white focus:ring-opacity-50 transition-all w-64"
-                            aria-label="Search coloring pages"
-                            data-i18n-aria="nav.search_title">
-                        <button id="search-btn" aria-label="Search coloring pages" class="absolute right-2 top-1/2 transform -translate-y-1/2 text-white hover:text-gray-200">
-                            <i class="fas fa-search" aria-hidden="true"></i>
-                        </button>
-                    </div>
-
-                    <!-- Primary actions (always visible) -->
-                    <div class="flex items-center order-2">
-                        <!-- Search Button -->
-                        <a href="#search"
-                            class="mr-2 sm:mr-3 p-2 rounded-lg text-white bg-indigo-500 hover:bg-indigo-600 transition-colors"
-                            title="Search Coloring Pages"
-                            data-i18n-title="nav.search_title">
-                            <i class="fas fa-search" aria-hidden="true"></i>
-                            <span class="sr-only" data-i18n="nav.search_title">Search Coloring Pages</span>
-                        </a>
-
-                        <!-- Favorites Button -->
-                        <button id="favorites-toggle"
-                            class="mr-2 sm:mr-3 p-2 rounded-lg text-white bg-pink-500 hover:bg-pink-600 transition-colors relative"
-                            title="My Favorites" aria-label="My Favorites"
-                            data-i18n-aria="nav.favorites_title">
-                            <i class="fas fa-heart" aria-hidden="true"></i>
-                            <span id="favorites-count" class="absolute -top-2 -right-2 bg-yellow-400 text-black text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center hidden">0</span>
-                            <span class="sr-only" data-i18n="nav.favorites_title">My Favorites</span>
-                        </button>
-
-                        <!-- Palettes Button (opens overlay, no page navigation) -->
-                        <button type="button"
-                            onclick="window.PalettesManager && window.PalettesManager.openPalettesOverlay()"
-                            class="mr-2 sm:mr-3 p-2 rounded-lg text-white bg-purple-500 hover:bg-purple-600 transition-colors"
-                            title="Color Palettes" aria-label="Color Palettes">
-                            <i class="fas fa-swatchbook" aria-hidden="true"></i>
-                            <span class="sr-only">Color Palettes</span>
-                        </button>
-
-                        <!-- Donate Button -->
-                        <a href="#donate"
-                            class="bg-yellow-400 hover:bg-yellow-500 text-black font-bold py-2 px-3 sm:px-4 rounded-lg transition duration-300 flex items-center"
-                            title="Donate" aria-label="Donate"
-                            data-i18n-aria="nav.donate">
-                            <i class="fas fa-heart" aria-hidden="true"></i>
-                            <span class="ml-1 hidden sm:inline" data-i18n="nav.donate">Donate</span>
-                        </a>
-
-                        <!-- Hamburger Toggle (mobile only) -->
-                        <button id="mobile-menu-toggle" type="button"
-                            class="ml-2 p-2 rounded-lg text-white bg-white bg-opacity-20 hover:bg-opacity-30 transition-colors md:hidden"
-                            title="More options" aria-label="More options" aria-expanded="false" aria-controls="secondary-controls">
-                            <i class="fas fa-bars" aria-hidden="true"></i>
-                        </button>
-                    </div>
-
-                    <!-- Secondary controls (desktop inline, mobile collapsed under hamburger) -->
-                    <div id="secondary-controls" class="order-3 w-full md:w-auto md:ml-4 flex flex-wrap items-center gap-2 md:gap-0 hidden md:flex mt-2 md:mt-0">
-                        <!-- Cache Status Indicator (non-blocking) -->
-                        <div id="cache-status-indicator"
-                            class="mr-0 md:mr-3 p-2 rounded-lg text-white bg-green-500 bg-opacity-80 transition-all hidden items-center text-xs"
-                            title="Content cache status">
-                            <i class="fas fa-database mr-1"></i>
-                            <span id="cache-status-text">Cached</span>
-                        </div>
-
-                        <button id="refresh-content"
-                            class="mr-0 md:mr-3 p-2 rounded-lg text-white bg-yellow-500 hover:bg-yellow-600 transition-colors"
-                            title="Refresh Content" aria-label="Refresh Content"
-                            data-i18n-aria="nav.refresh_title">
-                            <i class="fas fa-dice" aria-hidden="true"></i>
-                            <span class="sr-only" data-i18n="nav.refresh_title">Refresh Content</span>
-                        </button>
-                        <div class="relative mr-0 md:mr-3">
-                            <select id="style-selector"
-                                class="bg-white bg-opacity-20 text-white rounded-lg p-2 pr-8 border-none appearance-none focus:outline-none focus:ring-2 focus:ring-white focus:ring-opacity-50 transition-all cursor-pointer"
-                                title="Coloring Style" aria-label="Coloring style">
-                                <!-- Options will be dynamically populated by JavaScript from COLORING_STYLES -->
-                            </select>
-                            <i
-                                class="fas fa-chevron-down absolute right-2 top-1/2 transform -translate-y-1/2 text-white pointer-events-none" aria-hidden="true"></i>
-                        </div>
-                        <div class="flex items-center bg-white bg-opacity-20 rounded-lg p-1">
-                            <button id="theme-light"
-                                class="p-2 rounded-lg text-white hover:bg-white hover:bg-opacity-10 transition-colors"
-                                title="Light Mode" aria-label="Light Mode">
-                                <i class="fas fa-sun" aria-hidden="true"></i>
-                                <span class="sr-only">Light Mode</span>
-                            </button>
-                            <button id="theme-dark"
-                                class="p-2 rounded-lg text-white hover:bg-white hover:bg-opacity-10 transition-colors"
-                                title="Dark Mode" aria-label="Dark Mode">
-                                <i class="fas fa-moon" aria-hidden="true"></i>
-                                <span class="sr-only">Dark Mode</span>
-                            </button>
-                            <button id="theme-colorful"
-                                class="p-2 rounded-lg text-white hover:bg-white hover:bg-opacity-10 transition-colors"
-                                title="Colorful Mode" aria-label="Colorful Mode">
-                                <i class="fas fa-palette" aria-hidden="true"></i>
-                                <span class="sr-only">Colorful Mode</span>
+                <nav aria-label="Main" class="flex flex-nowrap items-center justify-end gap-2 min-w-0 flex-1">
+                    <!-- Search field: inline on tablet and desktop, a full-width bar under the header on phones -->
+                    <div id="header-search">
+                        <div class="relative">
+                            <input type="text" id="search-input"
+                                placeholder="Search coloring pages..."
+                                data-i18n-placeholder="nav.search_placeholder"
+                                class="w-full min-w-0 bg-white bg-opacity-20 text-white placeholder-gray-200 rounded-lg px-4 py-2 pr-12 border-none focus:outline-none focus:ring-2 focus:ring-white focus:ring-opacity-50 transition-all"
+                                aria-label="Search coloring pages"
+                                data-i18n-aria="nav.search_title">
+                            <button id="search-btn" aria-label="Search coloring pages" class="absolute right-1 top-1/2 transform -translate-y-1/2 text-white hover:text-gray-200">
+                                <i class="fas fa-search" aria-hidden="true"></i>
                             </button>
                         </div>
-                        <!-- Language Selector -->
-                        <select id="language-selector" class="bg-white bg-opacity-20 text-white rounded-md px-2 py-1 text-xs font-bold border-none appearance-none focus:outline-none focus:ring-2 focus:ring-white focus:ring-opacity-50 transition-all cursor-pointer ml-1 w-12 text-center" title="Language" aria-label="Language"
-                            data-i18n-aria="nav.lang_selector">
-                            <option value="en">EN</option>
-                            <option value="de">DE</option>
-                            <option value="pt">PT</option>
-                        </select>
                     </div>
+
+                    <!-- Search toggle (phones only) -->
+                    <button id="search-toggle" type="button"
+                        class="md:hidden shrink-0 p-2 rounded-lg text-white bg-indigo-500 hover:bg-indigo-600 transition-colors"
+                        title="Search Coloring Pages" aria-label="Search coloring pages"
+                        aria-expanded="false" aria-controls="header-search">
+                        <i class="fas fa-search" aria-hidden="true"></i>
+                    </button>
+
+                    <!-- Favorites Button -->
+                    <button id="favorites-toggle"
+                        class="shrink-0 p-2 rounded-lg text-white bg-pink-500 hover:bg-pink-600 transition-colors relative"
+                        title="My Favorites" aria-label="My Favorites"
+                        data-i18n-aria="nav.favorites_title">
+                        <i class="fas fa-heart" aria-hidden="true"></i>
+                        <span id="favorites-count" class="absolute -top-2 -right-2 bg-yellow-400 text-black text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center hidden">0</span>
+                        <span class="sr-only" data-i18n="nav.favorites_title">My Favorites</span>
+                    </button>
+
+                    <!-- Donate Button (tablet and desktop; phones use the menu) -->
+                    <a href="#donate"
+                        class="hidden md:flex shrink-0 bg-yellow-400 hover:bg-yellow-500 text-black font-bold py-2 px-4 rounded-lg transition duration-300 items-center whitespace-nowrap"
+                        title="Donate" aria-label="Donate"
+                        data-i18n-aria="nav.donate">
+                        <i class="fas fa-heart" aria-hidden="true"></i>
+                        <span class="ml-1" data-i18n="nav.donate">Donate</span>
+                    </a>
+
+                    <!-- Menu button (every width) -->
+                    <button id="mobile-menu-toggle" type="button"
+                        class="shrink-0 p-2 rounded-lg text-white bg-white bg-opacity-20 hover:bg-opacity-30 transition-colors"
+                        title="Menu" aria-label="Menu" aria-haspopup="true" aria-expanded="false" aria-controls="main-menu">
+                        <i class="fas fa-bars" aria-hidden="true"></i>
+                    </button>
                 </nav>
+            </div>
+
+            <!-- Menu popover -->
+            <div id="main-menu" role="group" aria-label="Menu" hidden
+                class="absolute right-2 md:right-4 top-full mt-1 w-72 rounded-xl shadow-xl p-3 bg-white text-gray-900 dark:bg-gray-800 dark:text-gray-100 border border-gray-200 dark:border-gray-600">
+                <div class="mb-3">
+                    <label for="style-selector" class="block text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300 mb-1" data-i18n="nav.menu_style">Style</label>
+                    <select id="style-selector"
+                        class="w-full bg-gray-100 dark:bg-gray-700 text-gray-900 dark:text-gray-100 rounded-lg p-2 border border-gray-300 dark:border-gray-500 focus:outline-none focus:ring-2 focus:ring-primary-500 cursor-pointer"
+                        title="Coloring Style" aria-label="Coloring style">
+                        <!-- Options will be dynamically populated by JavaScript from COLORING_STYLES -->
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <span class="block text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300 mb-1" data-i18n="nav.menu_theme">Theme</span>
+                    <div class="theme-seg flex items-stretch bg-gray-100 dark:bg-gray-700 rounded-lg p-1 gap-1" role="group" aria-label="Theme">
+                        <button id="theme-light" type="button"
+                            class="flex-1 p-2 rounded-md text-gray-800 dark:text-gray-100 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
+                            title="Light Mode" aria-label="Light Mode">
+                            <i class="fas fa-sun" aria-hidden="true"></i>
+                            <span class="sr-only">Light Mode</span>
+                        </button>
+                        <button id="theme-dark" type="button"
+                            class="flex-1 p-2 rounded-md text-gray-800 dark:text-gray-100 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
+                            title="Dark Mode" aria-label="Dark Mode">
+                            <i class="fas fa-moon" aria-hidden="true"></i>
+                            <span class="sr-only">Dark Mode</span>
+                        </button>
+                        <button id="theme-colorful" type="button"
+                            class="flex-1 p-2 rounded-md text-gray-800 dark:text-gray-100 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
+                            title="Colorful Mode" aria-label="Colorful Mode">
+                            <i class="fas fa-palette" aria-hidden="true"></i>
+                            <span class="sr-only">Colorful Mode</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label for="language-selector" class="block text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300 mb-1" data-i18n="nav.menu_language">Language</label>
+                    <select id="language-selector"
+                        class="w-full bg-gray-100 dark:bg-gray-700 text-gray-900 dark:text-gray-100 rounded-lg p-2 border border-gray-300 dark:border-gray-500 focus:outline-none focus:ring-2 focus:ring-primary-500 cursor-pointer"
+                        title="Language" aria-label="Language" data-i18n-aria="nav.lang_selector">
+                        <option value="en">EN</option>
+                        <option value="de">DE</option>
+                        <option value="pt">PT</option>
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <span class="block text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300 mb-1" data-i18n="nav.menu_palettes">Color palettes</span>
+                    <button type="button"
+                        onclick="window.PalettesManager && window.PalettesManager.openPalettesOverlay()"
+                        class="w-full flex items-center justify-center gap-2 p-2 rounded-lg text-white bg-purple-600 hover:bg-purple-700 transition-colors"
+                        title="Color Palettes" aria-label="Color Palettes">
+                        <i class="fas fa-swatchbook" aria-hidden="true"></i>
+                        <span data-i18n="nav.menu_palettes">Color palettes</span>
+                    </button>
+                </div>
+                <div class="md:hidden">
+                    <span class="block text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300 mb-1">Donate</span>
+                    <a href="#donate"
+                        class="w-full flex items-center justify-center gap-2 p-2 rounded-lg bg-yellow-400 hover:bg-yellow-500 text-black font-bold transition-colors">
+                        <i class="fas fa-heart" aria-hidden="true"></i>
+                        <span data-i18n="nav.donate">Donate</span>
+                    </a>
+                </div>
             </div>
         </header>
 
@@ -1601,24 +1582,69 @@
                 }
             }
 
-            // Mobile hamburger menu toggle
-            var menuToggle = document.getElementById('mobile-menu-toggle');
-            if (menuToggle) {
-                menuToggle.addEventListener('click', function() {
-                    var panel = document.getElementById('secondary-controls');
-                    if (panel) {
-                        panel.classList.toggle('hidden');
-                        var expanded = !panel.classList.contains('hidden');
-                        menuToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-                    }
+            // --- initHeaderMenu start ---
+            // Menu popover and the phone search bar: toggled by their buttons, closed by Escape,
+            // by a click outside, and by choosing an item in the menu.
+            function initHeaderMenu() {
+                var menuToggle = document.getElementById('mobile-menu-toggle');
+                var menu = document.getElementById('main-menu');
+                var searchToggle = document.getElementById('search-toggle');
+                var searchBar = document.getElementById('header-search');
+                var searchInput = document.getElementById('search-input');
+
+                function setMenu(open) {
+                    if (!menu || !menuToggle) return;
+                    menu.hidden = !open;
+                    menuToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+                }
+                function setSearch(open) {
+                    if (!searchBar || !searchToggle) return;
+                    searchBar.classList.toggle('open', open);
+                    searchToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+                    if (open && searchInput) searchInput.focus();
+                }
+                function closeAll() {
+                    setMenu(false);
+                    setSearch(false);
+                }
+
+                if (menuToggle && menu) {
+                    menuToggle.addEventListener('click', function() {
+                        var open = menu.hidden;
+                        setSearch(false);
+                        setMenu(open);
+                    });
+                    // Choosing an item closes the menu
+                    menu.addEventListener('change', function() { setMenu(false); });
+                    menu.addEventListener('click', function(event) {
+                        if (event.target.closest('button, a')) setMenu(false);
+                    });
+                }
+                if (searchToggle && searchBar) {
+                    searchToggle.addEventListener('click', function() {
+                        var open = !searchBar.classList.contains('open');
+                        setMenu(false);
+                        setSearch(open);
+                    });
+                }
+                document.addEventListener('keydown', function(event) {
+                    if (event.key !== 'Escape') return;
+                    var wasOpen = menu && !menu.hidden;
+                    closeAll();
+                    if (wasOpen && menuToggle) menuToggle.focus();
+                });
+                document.addEventListener('click', function(event) {
+                    var inside = event.target.closest('#main-menu, #mobile-menu-toggle, #header-search, #search-toggle');
+                    if (!inside) closeAll();
                 });
             }
+            // --- initHeaderMenu end ---
+            initHeaderMenu();
 
             // Theme switching functionality
             var themeLight = document.getElementById('theme-light');
             const themeDark = document.getElementById('theme-dark');
             const themeColorful = document.getElementById('theme-colorful');
-            const refreshButton = document.getElementById('refresh-content');
             const body = document.body;
 
             // Apply saved theme or default to light
@@ -1654,39 +1680,6 @@
             if (currentThemeButton) {
                 currentThemeButton.classList.add('bg-white', 'bg-opacity-30', 'text-white', 'font-bold');
             }
-
-            // Set up refresh content button
-            refreshButton.addEventListener('click', () => {
-                // Show confirmation dialog
-                if (confirm('This will refresh all content and generate new coloring pages. Continue?')) {
-                    // Clear the cache
-                    localStorage.removeItem('colorverse-site-data');
-                    localStorage.removeItem('colorverse-cache-timestamp');
-                    localStorage.removeItem('colorverse-image-urls');
-
-                    // Clear all item-specific image caches
-                    const itemCachePrefix = 'colorverse-item-cache-';
-                    for (let i = 0; i < localStorage.length; i++) {
-                        const key = localStorage.key(i);
-                        if (key.startsWith(itemCachePrefix)) {
-                            localStorage.removeItem(key);
-                        }
-                    }
-
-                    // Show loading state
-                    body.classList.add('loading');
-
-                    // Show toast notification
-                    if (typeof showToast === 'function') {
-                        showToast('Regenerating content...', 'info');
-                    }
-
-                    // Force reload the page
-                    setTimeout(() => {
-                        window.location.reload();
-                    }, 500);
-                }
-            });
 
             // Set up theme switching
             themeLight.addEventListener('click', () => {

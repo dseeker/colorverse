@@ -84,14 +84,15 @@ test.describe("Search hash navigation", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("native search link retains its hash and survives back/forward", async ({ page }) => {
+  test("search hash retains its hash and survives back/forward", async ({ page }) => {
     await page.goto("/");
     await expect(
       page.locator("#main-content a[href='#category/animals_pets']").first()
     ).toBeVisible();
-    // Local fixtures omit Tailwind's responsive overrides for the header.
-    // Native click still exercises the anchor's default hash navigation.
-    await page.locator('a[href="#search"]').evaluate(link => (link as HTMLElement).click());
+    // The header has no search link any more; set the hash like one would.
+    await page.evaluate(() => {
+      window.location.hash = "#search";
+    });
     await expect(page).toHaveURL(/#search$/);
     await expect(page.locator("#search-form")).toBeVisible();
     await page.goBack();
