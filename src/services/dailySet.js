@@ -244,7 +244,7 @@ export function hasArchiveGroup(categoryKey) {
 // The items of a category page in archive mode: the subjects of the category's
 // group that have at least one ok slot in this day's manifest, in subject-id
 // order. The routing key of an item is its subjectId. [] for an unmapped category.
-export function archiveCategoryItems(manifest, categoryKey) {
+export function archiveCategoryItems(manifest, categoryKey, catalog = null) {
   const groupKey = Object.hasOwn(CATEGORY_GROUPS, categoryKey)
     ? CATEGORY_GROUPS[categoryKey]
     : null;
@@ -259,10 +259,23 @@ export function archiveCategoryItems(manifest, categoryKey) {
   return [...ids].sort().map(subjectId => ({
     groupKey,
     subjectId,
-    title: view.titleFromSubjectId(subjectId),
+    title: itemTitle(catalog, groupKey, subjectId),
   }));
 }
 // --- archiveCategoryItems end ---
+
+// --- itemTitle start ---
+// The model's title when the bake produced one (source "model"); otherwise a
+// readable name from the subject id. Older catalogs hold cut-off fallback titles,
+// which have no source and are never shown.
+export function itemTitle(catalog, groupKey, subjectId) {
+  const entry = catalog?.groups?.[groupKey]?.[subjectId];
+  if (entry?.source === "model" && typeof entry.title === "string" && entry.title.trim()) {
+    return entry.title.trim();
+  }
+  return view.titleFromSubjectId(subjectId);
+}
+// --- itemTitle end ---
 
 // --- cardStyleOptions start ---
 // Options of the per-card style select: the free styles baked for this subject

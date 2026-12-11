@@ -38,7 +38,9 @@ export const BAKE_STAGE_TTL_SECONDS = 3 * 24 * 60 * 60;
 export const BAKE_TICK_IMAGE_CALLS = 8;
 // After this many failed calls in a row the bake probes with one call per tick.
 export const BAKE_FAILURE_BREAK = 8;
-export const BAKE_TEXT_CALL_ESTIMATE = 86;
+export const BAKE_TEXT_CALL_ESTIMATE = 96;
+export const BAKE_TEXT_ACCEPT_RATIO = 0.75;
+export const BAKE_TEXT_ERROR_LIMIT = 8;
 const TEXT_BATCH_ATTEMPTS = 2;
 
 // --- utcDay start ---
@@ -66,6 +68,7 @@ export function freshState(day) {
     configVersion: CONFIG_VERSION,
     textDone: [],
     textAttempts: {},
+    textErrors: [],
     textSpent: 0,
     spent: 0,
     calls: 0,
@@ -122,12 +125,44 @@ export function isSettled(state) {
 }
 // --- isSettled end ---
 
+const FALLBACK_TITLES = { trex: "T-Rex", "jack-o-lantern": "Jack-o'-Lantern" };
+const TRAILING_WORDS = new Set(["with", "on", "a", "an", "of", "the", "in", "and", "at", "to"]);
+
+// --- fallbackTitle start ---
+export function fallbackTitle(id) {
+  if (FALLBACK_TITLES[id]) {
+    return FALLBACK_TITLES[id];
+  }
+  return id
+    .split("-")
+    .filter(Boolean)
+    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+// --- fallbackTitle end ---
+
+// --- fallbackDescription start ---
+export function fallbackDescription(prompt, max = 200) {
+  const full = `A coloring page of ${prompt}.`;
+  if (full.length <= max) {
+    return full;
+  }
+  const words = full.slice(0, max - 1).split(" ");
+  words.pop();
+  while (words.length > 1 && TRAILING_WORDS.has(words.at(-1).toLowerCase())) {
+    words.pop();
+  }
+  return `${words.join(" ").replace(/[,;:.\s]+$/, "")}.`;
+}
+// --- fallbackDescription end ---
+
 // --- fallbackText start ---
 export function fallbackText(subject) {
-  const words = subject.prompt.split(" ").slice(0, 4).join(" ");
   return {
-    title: words.charAt(0).toUpperCase() + words.slice(1),
-    description: `A coloring page of ${subject.prompt}.`,
+    title: fallbackTitle(subject.id),
+    description: fallbackDescription(subject.prompt),
+    keywords: subject.id.split("-").filter(Boolean),
+    source: "fallback",
   };
 }
 // --- fallbackText end ---
@@ -206,7 +241,7 @@ export async function callText(env, batch) {
     { role: "system", content: textSystemPrompt() },
     { role: "user", content: textUserPrompt(batch) },
   ];
-  const result = await env.AI.run(BAKE_TEXT_MODEL, { messages, max_tokens: 2500 });
+  const result = await env.AI.run(BAKE_TEXT_MODEL, { messages, max_tokens: 4000 });
   return result?.response ?? result?.choices?.[0]?.message?.content ?? "";
 }
 // --- callText end ---
@@ -218,6 +253,24 @@ export function fillGroupsFromFallback(state, batch) {
   }
 }
 // --- fillGroupsFromFallback end ---
+
+// --- recordTextError start ---
+export function recordTextError(state, batchIndex, message) {
+  const errors = Array.isArray(state.textErrors) ? state.textErrors : [];
+  errors.push(`batch ${batchIndex}: ${String(message)}`.slice(0, 160));
+  state.textErrors = errors.slice(-BAKE_TEXT_ERROR_LIMIT);
+}
+// --- recordTextError end ---
+
+// --- applyTextBatch start ---
+export function applyTextBatch(state, batch, items) {
+  for (const group of batch) {
+    state.catalog[group.key] = Object.fromEntries(
+      group.subjects.map(s => [s.id, items[s.id] ?? fallbackText(s)])
+    );
+  }
+}
+// --- applyTextBatch end ---
 
 // --- runTextStep start ---
 export async function runTextStep(env, state) {
@@ -235,23 +288,30 @@ export async function runTextStep(env, state) {
   try {
     parsed = parseCatalogBatch(await callText(env, batch), expected);
   } catch (err) {
-    parsed = { ok: false, items: {}, errors: [err.message] };
-  }
-  if (parsed.ok) {
-    for (const group of batch) {
-      state.catalog[group.key] = Object.fromEntries(
-        group.subjects.map(s => [s.id, parsed.items[s.id]])
-      );
-    }
-    state.textDone.push(batchIndex);
-    return { batchIndex, outcome: "ok" };
+    parsed = {
+      ok: false,
+      items: {},
+      errors: [err.message],
+      invalid: [],
+      validCount: 0,
+    };
   }
   const attempts = (state.textAttempts[batchIndex] ?? 0) + 1;
   state.textAttempts[batchIndex] = attempts;
-  if (attempts >= TEXT_BATCH_ATTEMPTS) {
-    fillGroupsFromFallback(state, batch);
+  if (!parsed.ok) {
+    recordTextError(state, batchIndex, parsed.errors.join("; "));
+  }
+  const accepted = parsed.validCount >= expected.length * BAKE_TEXT_ACCEPT_RATIO;
+  if (accepted || attempts >= TEXT_BATCH_ATTEMPTS) {
+    applyTextBatch(state, batch, parsed.items);
     state.textDone.push(batchIndex);
-    return { batchIndex, outcome: "fallback-invalid", errors: parsed.errors };
+    let outcome = "ok";
+    if (parsed.validCount === 0) {
+      outcome = "fallback-invalid";
+    } else if (!parsed.ok) {
+      outcome = "partial";
+    }
+    return { batchIndex, outcome, validCount: parsed.validCount, errors: parsed.errors };
   }
   return { batchIndex, outcome: "retry", errors: parsed.errors };
 }
@@ -397,7 +457,8 @@ export function redactStatus(payload) {
       return [key, rest];
     })
   );
-  return { ...payload, slots };
+  const textErrors = (payload.textErrors ?? []).map(e => String(e).slice(0, 160));
+  return { ...payload, slots, textErrors };
 }
 // --- redactStatus end ---
 

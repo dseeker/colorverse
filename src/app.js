@@ -1663,7 +1663,11 @@ function archiveCategory(categoryKey, category) {
   if (!archiveLive() || !category) {
     return category;
   }
-  const rows = archiveMod.archiveCategoryItems(archiveDays[0].manifest, categoryKey);
+  const rows = archiveMod.archiveCategoryItems(
+    archiveDays[0].manifest,
+    categoryKey,
+    archiveDays[0].catalog
+  );
   if (rows.length === 0) {
     return null;
   }
