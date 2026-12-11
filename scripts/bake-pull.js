@@ -127,6 +127,8 @@ export async function pullDay({ base = DEFAULT_BASE, day, outDir, fetchImpl = fe
     );
   }
   manifest.counts = countStatuses(manifest.slots);
+  // Rows can change status while images are pulled (missing-stage); check again before writing.
+  assertValid("manifest.json", validateManifest(manifest));
   await fs.mkdir(outDir, { recursive: true });
   await fs.writeFile(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2));
   await fs.writeFile(path.join(outDir, "catalog.json"), JSON.stringify(catalog, null, 2));

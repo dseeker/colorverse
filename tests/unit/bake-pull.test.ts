@@ -3,7 +3,13 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
-import { buildManifest, pullDay, yesterdayUtc, parseArgs } from "../../scripts/bake-pull.js";
+import {
+  buildManifest,
+  buildCatalog,
+  pullDay,
+  yesterdayUtc,
+  parseArgs,
+} from "../../scripts/bake-pull.js";
 import { planDay, IMAGE_CALLS } from "../../src/shared/bake-config.js";
 import { orderSlots, slotKey } from "../../src/shared/bake-core.js";
 
@@ -103,6 +109,26 @@ describe("pullDay", () => {
     expect(manifest.counts.ok).toBe(2);
     const catalog = JSON.parse(await fs.readFile(path.join(outDir, "catalog.json"), "utf8"));
     expect(catalog.groups).toEqual(state.catalog);
+    expect(manifest.schemaVersion).toBe(1);
+    expect(catalog.schemaVersion).toBe(1);
+    // description and keywords reach catalog.json unchanged
+    expect(catalog.groups.a.x).toEqual({
+      title: "Title",
+      description: "D",
+      keywords: ["k1", "k2"],
+      source: "model",
+    });
+  });
+
+  it("throws and writes nothing when the catalog is invalid", async () => {
+    const state = stateWithOk(1);
+    state.catalog = { a: { x: { title: "T", description: "D" } } };
+    const outDir = path.join(tmp, "bad", DAY);
+    const fetchImpl = async () => ({ ok: true, status: 200, json: async () => state });
+    await expect(
+      pullDay({ base: BASE, day: DAY, outDir, fetchImpl: fetchImpl as any })
+    ).rejects.toThrow(/catalog.json is invalid/);
+    await expect(fs.access(outDir)).rejects.toThrow();
   });
 
   it("marks a row missing-stage when the Worker no longer has the file", async () => {
@@ -128,6 +154,14 @@ describe("pullDay", () => {
       reason: "missing-stage",
       file: null,
     });
+  });
+});
+
+describe("buildCatalog", () => {
+  it("wraps the groups with schemaVersion 1 and the date", () => {
+    const catalog = buildCatalog(stateWithOk(0), DAY);
+    expect(catalog).toMatchObject({ schemaVersion: 1, date: DAY });
+    expect(buildCatalog({}, DAY).groups).toEqual({});
   });
 });
 
