@@ -462,6 +462,36 @@ export function redactStatus(payload) {
 }
 // --- redactStatus end ---
 
+// --- rerunTextRoute start ---
+// Admin only: clear the day's text pass so the next cron tick runs all four batches
+// again. The text ledger is reset with it; the image ledger is left as it is.
+export async function rerunTextRoute(request, url, env, cors) {
+  const json = (body, status) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { ...cors, "Content-Type": "application/json" },
+    });
+  if (!isAdminRequest(request, env)) {
+    return json({ error: "unauthorized" }, 401);
+  }
+  const day = url.searchParams.get("day") ?? "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    return json({ error: "bad day" }, 400);
+  }
+  const state = await loadState(env.IMAGE_CACHE, day);
+  state.textDone = [];
+  state.textAttempts = {};
+  state.textErrors = [];
+  state.catalog = {};
+  state.textSpent = 0;
+  await saveState(env.IMAGE_CACHE, state, new Date());
+  return json(
+    { day, reset: "text", note: "the next cron tick (within 5 minutes) runs the text pass" },
+    200
+  );
+}
+// --- rerunTextRoute end ---
+
 // --- serveBakeRoute start ---
 export async function serveBakeRoute(request, url, env, cors) {
   const day = url.searchParams.get("day") ?? "";

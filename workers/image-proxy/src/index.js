@@ -37,7 +37,7 @@ import {
   ONDEMAND_NEURONS_PER_DAY,
 } from "../../shared/constants.js";
 import { corsHeaders, fetchWithTimeout, stringToHash } from "../../shared/utils.js";
-import { runBakeTick, serveBakeRoute } from "./bake.js";
+import { rerunTextRoute, runBakeTick, serveBakeRoute } from "./bake.js";
 
 const IMAGE_CACHE_TTL = 60 * 60 * 24 * 7; // 7 days
 
@@ -457,6 +457,11 @@ export default {
     // Admin purge endpoint (POST, Bearer-gated).
     if (url.pathname === "/_purge") {
       return handlePurge(request, url, env);
+    }
+
+    // Admin only: clear the day's text pass (Bearer-gated).
+    if (url.pathname === "/bake/rerun-text" && request.method === "POST") {
+      return rerunTextRoute(request, url, env, cors);
     }
 
     if (request.method !== "GET") {

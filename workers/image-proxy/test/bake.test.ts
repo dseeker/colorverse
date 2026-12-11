@@ -387,6 +387,37 @@ describe("routes", () => {
   });
 });
 
+describe("text rerun", () => {
+  it("refuses without the admin token", async () => {
+    const kv = makeKV();
+    await seedState(kv);
+    const res = await worker.fetch(
+      new Request(`${BASE}/bake/rerun-text?day=${DAY}`, { method: "POST" }),
+      makeEnv(makeAI(), kv, { CRON_ADMIN_TOKEN: "t" }),
+      { waitUntil: () => {} } as any
+    );
+    expect(res.status).toBe(401);
+    expect((await loadState(kv, DAY)).textDone).toEqual([0, 1, 2, 3]);
+  });
+
+  it("clears the text pass for the day with the admin token", async () => {
+    const kv = makeKV();
+    await seedState(kv, { textSpent: 344 });
+    const res = await worker.fetch(
+      new Request(`${BASE}/bake/rerun-text?day=${DAY}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer t" },
+      }),
+      makeEnv(makeAI(), kv, { CRON_ADMIN_TOKEN: "t" }),
+      { waitUntil: () => {} } as any
+    );
+    expect(res.status).toBe(200);
+    const state = await loadState(kv, DAY);
+    expect(state.textDone).toEqual([]);
+    expect(state.textSpent).toBe(0);
+  });
+});
+
 describe("circuit breaker", () => {
   it("probes with a single call per tick after a run of failures", async () => {
     const kv = makeKV();
