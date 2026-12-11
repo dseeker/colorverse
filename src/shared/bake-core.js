@@ -9,6 +9,9 @@ import {
   NEURONS_PER_IMAGE,
   TEXT_CAP_NEURONS,
   USABLE_NEURONS,
+  TEXT_VOICES,
+  TEXT_TITLE_PATTERNS,
+  fnv1a,
 } from "./bake-config.js";
 import { CATEGORY_ICON_RE, DEFAULT_CATEGORY_ICON } from "./schema.js";
 
@@ -264,7 +267,7 @@ export function fallbackCategory(group) {
 // --- fallbackCategory end ---
 
 // --- parseCategory start ---
-export function parseCategory(entry) {
+export function parseCategory(entry, avoidTitles = []) {
   if (!entry || typeof entry !== "object") {
     return null;
   }
@@ -275,6 +278,10 @@ export function parseCategory(entry) {
   const t = title.trim();
   const d = description.trim();
   if (t.length < 2 || t.length > 40 || d.length < 10 || d.length > 200) {
+    return null;
+  }
+  // A category title that repeats one of yesterday's is invalid (items are not checked).
+  if (avoidTitles.some(avoid => String(avoid).trim().toLowerCase() === t.toLowerCase())) {
     return null;
   }
   if (!CATEGORY_ICON_RE.test(icon.trim())) {
@@ -292,7 +299,7 @@ export function parseCategory(entry) {
 // --- parseCategory end ---
 
 // --- parseCatalogBatch start ---
-export function parseCatalogBatch(raw, expectedSubjectIds, expectedGroupKeys = []) {
+export function parseCatalogBatch(raw, expectedSubjectIds, expectedGroupKeys = [], options = {}) {
   const fail = reason => ({
     ok: false,
     items: {},
@@ -340,7 +347,7 @@ export function parseCatalogBatch(raw, expectedSubjectIds, expectedGroupKeys = [
   const categories = {};
   const invalidCategories = [];
   for (const key of expectedGroupKeys) {
-    const parsed = parseCategory(data.categories?.[key]);
+    const parsed = parseCategory(data.categories?.[key], options.avoidTitles ?? []);
     if (parsed) {
       categories[key] = parsed;
     } else {
@@ -390,7 +397,7 @@ export function textSystemPrompt() {
     "You write catalog entries for a children's and adult coloring-page site. " +
     'Reply with ONLY one JSON object, no other text: {"categories": {"<group key>": {"title": "...", "description": "...", "keywords": ["...", "..."], "icon": "fas fa-..."}}, "items": {"<subjectId>": {"title": "...", "description": "...", "keywords": ["...", "..."]}}}. ' +
     "Include every group key and every subjectId you are given, exactly as written. " +
-    "Category title: a short name for the category, 2 to 40 characters, for example \"Animals and Pets\" or \"Fantasy and Unicorns\". " +
+    'Category title: a short name for the category, 2 to 40 characters, for example "Animals and Pets" or "Fantasy and Unicorns". ' +
     "Category description: one sentence of 10 to 25 words. " +
     "Category keywords: 2 to 5 short lowercase words. " +
     'Category icon: a Font Awesome 5 solid class of the form "fas fa-<name>", for example "fas fa-paw". ' +
@@ -404,9 +411,68 @@ export function textSystemPrompt() {
 }
 // --- textSystemPrompt end ---
 
+/**
+ * Voice and title pattern for one text batch of one day. Deterministic: the same
+ * day and batch index always give the same pair (no Math.random).
+ */
+// --- textVariantFor start ---
+export function textVariantFor(day, batchIndex) {
+  return {
+    voice: TEXT_VOICES[fnv1a(`voice|${day}|${batchIndex}`) % TEXT_VOICES.length],
+    pattern:
+      TEXT_TITLE_PATTERNS[fnv1a(`pattern|${day}|${batchIndex}`) % TEXT_TITLE_PATTERNS.length],
+  };
+}
+// --- textVariantFor end ---
+
+/**
+ * Titles and keywords already used today (earlier batches), lowercase, distinct.
+ */
+// --- usedWordsFromState start ---
+export function usedWordsFromState(state, limit = 80) {
+  const out = [];
+  const add = value => {
+    const word = String(value ?? "")
+      .trim()
+      .toLowerCase();
+    if (word && !out.includes(word)) {
+      out.push(word);
+    }
+  };
+  for (const entry of Object.values(state?.categories ?? {})) {
+    add(entry.title);
+    (entry.keywords ?? []).forEach(add);
+  }
+  for (const group of Object.values(state?.catalog ?? {})) {
+    for (const entry of Object.values(group)) {
+      add(entry.title);
+      (entry.keywords ?? []).forEach(add);
+    }
+  }
+  return out.slice(0, limit);
+}
+// --- usedWordsFromState end ---
+
 // --- textUserPrompt start ---
-export function textUserPrompt(groups) {
+export function textUserPrompt(
+  groups,
+  { day, batchIndex = 0, usedWords = [], avoidTitles = [] } = {}
+) {
   const lines = [];
+  if (day) {
+    const { voice, pattern } = textVariantFor(day, batchIndex);
+    lines.push(`Write every title and description in a ${voice} voice.`);
+    lines.push(`Item titles follow this pattern: ${pattern}.`);
+  }
+  if (usedWords.length > 0) {
+    lines.push(
+      `Already used today, do not repeat any of these titles or keywords: ${usedWords.join(", ")}.`
+    );
+  }
+  lines.push("Titles and keywords must not repeat within your own reply either.");
+  if (avoidTitles.length > 0) {
+    lines.push(`Avoid these exact category titles: ${avoidTitles.join(", ")}.`);
+  }
   for (const group of groups) {
     lines.push(`Group key "${group.key}", category: ${group.title}`);
     for (const subject of group.subjects) {

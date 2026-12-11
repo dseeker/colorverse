@@ -11,7 +11,13 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
-import { planDay, CONFIG_VERSION, IMAGE_SIZE, GROUPS, SEASONAL_GROUP } from "../src/shared/bake-config.js";
+import {
+  planDay,
+  CONFIG_VERSION,
+  IMAGE_SIZE,
+  GROUPS,
+  SEASONAL_GROUP,
+} from "../src/shared/bake-config.js";
 import { orderSlots, slotKey, fallbackCategory } from "../src/shared/bake-core.js";
 import { SCHEMA_VERSION, validateCatalog, validateManifest } from "../src/shared/schema.js";
 

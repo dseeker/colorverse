@@ -558,3 +558,84 @@ describe("scheduled", () => {
     expect(state.textDone).toEqual([0]);
   });
 });
+
+// --- categoryReply start ---
+function categoryReply(keys: string[], overrides: Record<string, any> = {}) {
+  const categories: Record<string, any> = {};
+  for (const key of keys) {
+    categories[key] = {
+      title: `Cat ${key}`.slice(0, 40),
+      description: "A friendly set of pictures ready for bright colours.",
+      keywords: ["one", "two"],
+      icon: "fas fa-paw",
+      ...overrides[key],
+    };
+  }
+  return JSON.stringify({ categories, items: allTextItems() });
+}
+// --- categoryReply end ---
+
+describe("text step categories", () => {
+  it("stores valid model categories and falls back for invalid ones", async () => {
+    const kv = makeKV();
+    const [g0, g1] = textBatches()[0];
+    const ai = makeAI({
+      text: categoryReply(
+        textBatches()[0].map((g: any) => g.key),
+        { [g1.key]: { icon: "paw" } }
+      ),
+    });
+    await runBakeTick(makeEnv(ai, kv), NOW);
+    const state: any = await loadState(kv, DAY);
+    expect(state.categories[g0.key]).toMatchObject({ source: "model", icon: "fas fa-paw" });
+    expect(state.categories[g1.key]).toMatchObject({
+      source: "fallback",
+      icon: "fas fa-palette",
+    });
+    expect(statusPayload(state).categories).toEqual(state.categories);
+    expect(redactStatus(statusPayload(state)).categories).toEqual(state.categories);
+    expect(freshState(DAY).categories).toEqual({});
+  });
+
+  it("uses fallback categories when the reply has none", async () => {
+    const kv = makeKV();
+    await runBakeTick(makeEnv(makeAI(), kv), NOW);
+    const state: any = await loadState(kv, DAY);
+    for (const group of textBatches()[0]) {
+      expect(state.categories[group.key].source).toBe("fallback");
+    }
+  });
+
+  it("sends the voice, the used words and yesterday's titles in the prompt", async () => {
+    const kv = makeKV();
+    const prev = new Date(NOW.getTime() - 86400000).toISOString().slice(0, 10);
+    await kv.put(
+      stateKey(prev),
+      JSON.stringify({
+        categories: { a: { title: "Yesterday Title", source: "model" } },
+      })
+    );
+    const ai = makeAI();
+    await runBakeTick(makeEnv(ai, kv), NOW);
+    const user = ai.calls[0].input.messages[1].content;
+    expect(user).toContain("voice");
+    expect(user).toContain("Avoid these exact category titles: Yesterday Title.");
+    expect(ai.calls[0].input.messages[0].content).toContain('"categories"');
+  });
+
+  it("treats a category title from yesterday as invalid", async () => {
+    const kv = makeKV();
+    const prev = new Date(NOW.getTime() - 86400000).toISOString().slice(0, 10);
+    const g0 = textBatches()[0][0];
+    await kv.put(
+      stateKey(prev),
+      JSON.stringify({
+        categories: { a: { title: `Cat ${g0.key}`.slice(0, 40), source: "model" } },
+      })
+    );
+    const ai = makeAI({ text: categoryReply(textBatches()[0].map((g: any) => g.key)) });
+    await runBakeTick(makeEnv(ai, kv), NOW);
+    const state: any = await loadState(kv, DAY);
+    expect(state.categories[g0.key].source).toBe("fallback");
+  });
+});

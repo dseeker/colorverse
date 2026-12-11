@@ -10,7 +10,7 @@ import {
   yesterdayUtc,
   parseArgs,
 } from "../../scripts/bake-pull.js";
-import { planDay, IMAGE_CALLS } from "../../src/shared/bake-config.js";
+import { planDay, IMAGE_CALLS, GROUPS, SEASONAL_GROUP } from "../../src/shared/bake-config.js";
 import { orderSlots, slotKey } from "../../src/shared/bake-core.js";
 
 const DAY = "2026-12-08";
@@ -109,8 +109,9 @@ describe("pullDay", () => {
     expect(manifest.counts.ok).toBe(2);
     const catalog = JSON.parse(await fs.readFile(path.join(outDir, "catalog.json"), "utf8"));
     expect(catalog.groups).toEqual(state.catalog);
-    expect(manifest.schemaVersion).toBe(1);
-    expect(catalog.schemaVersion).toBe(1);
+    expect(manifest.schemaVersion).toBe(2);
+    expect(catalog.schemaVersion).toBe(2);
+    expect(catalog.categories).toHaveLength(13);
     // description and keywords reach catalog.json unchanged
     expect(catalog.groups.a.x).toEqual({
       title: "Title",
@@ -158,10 +159,42 @@ describe("pullDay", () => {
 });
 
 describe("buildCatalog", () => {
-  it("wraps the groups with schemaVersion 1 and the date", () => {
+  it("wraps the groups with schemaVersion 2 and the date", () => {
     const catalog = buildCatalog(stateWithOk(0), DAY);
-    expect(catalog).toMatchObject({ schemaVersion: 1, date: DAY });
+    expect(catalog).toMatchObject({ schemaVersion: 2, date: DAY });
     expect(buildCatalog({}, DAY).groups).toEqual({});
+  });
+
+  it("writes categories in group order, featured on the first six", () => {
+    const state: any = stateWithOk(0);
+    state.categories = {
+      [GROUPS[1].key]: {
+        title: "Fantasy and Unicorns",
+        description: "Magical creatures and enchanted places to colour.",
+        keywords: ["fantasy", "unicorn"],
+        icon: "fas fa-hat-wizard",
+        source: "model",
+      },
+    };
+    const { categories } = buildCatalog(state, DAY);
+    const keys = [...GROUPS, SEASONAL_GROUP].map(g => g.key);
+    expect(categories.map((c: any) => c.key)).toEqual(keys);
+    expect(categories.map((c: any) => c.order)).toEqual(keys.map((_, i) => i));
+    expect(categories.map((c: any) => c.featured)).toEqual(keys.map((_, i) => i < 6));
+    expect(categories[1]).toEqual({
+      key: GROUPS[1].key,
+      group: GROUPS[1].key,
+      title: "Fantasy and Unicorns",
+      description: "Magical creatures and enchanted places to colour.",
+      keywords: ["fantasy", "unicorn"],
+      icon: "fas fa-hat-wizard",
+      order: 1,
+      featured: true,
+      source: "model",
+    });
+    // no state entry (older day): fallback
+    expect(categories[0]).toMatchObject({ source: "fallback", icon: "fas fa-palette" });
+    expect(categories[0].title).toBe("Animals Pets");
   });
 });
 

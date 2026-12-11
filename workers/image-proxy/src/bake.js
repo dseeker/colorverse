@@ -31,6 +31,7 @@ import {
   canSpendText,
   textSystemPrompt,
   textUserPrompt,
+  usedWordsFromState,
 } from "../../../src/shared/bake-core.js";
 import { CF_AI_MODEL } from "../../shared/constants.js";
 
@@ -238,10 +239,10 @@ export async function generateImage(env, prompt) {
 // --- generateImage end ---
 
 // --- callText start ---
-export async function callText(env, batch) {
+export async function callText(env, batch, promptOptions = {}) {
   const messages = [
     { role: "system", content: textSystemPrompt() },
-    { role: "user", content: textUserPrompt(batch) },
+    { role: "user", content: textUserPrompt(batch, promptOptions) },
   ];
   const result = await env.AI.run(BAKE_TEXT_MODEL, { messages, max_tokens: 4000 });
   return result?.response ?? result?.choices?.[0]?.message?.content ?? "";
@@ -277,6 +278,26 @@ export function applyTextBatch(state, batch, items, categories = {}) {
 }
 // --- applyTextBatch end ---
 
+// Yesterday's category titles from the previous day's saved state (a KV read, no
+// network call). Empty when there is none.
+// --- previousDayTitles start ---
+export async function previousDayTitles(env, day) {
+  try {
+    const prev = new Date(new Date(`${day}T00:00:00Z`).getTime() - 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const raw = await env.IMAGE_CACHE.get(stateKey(prev));
+    const categories = raw ? (JSON.parse(raw).categories ?? {}) : {};
+    return Object.values(categories)
+      .filter(entry => entry?.source === "model")
+      .map(entry => entry.title)
+      .filter(title => typeof title === "string");
+  } catch {
+    return [];
+  }
+}
+// --- previousDayTitles end ---
+
 // --- runTextStep start ---
 export async function runTextStep(env, state) {
   const batchIndex = state.textDone.length;
@@ -289,12 +310,20 @@ export async function runTextStep(env, state) {
   }
   state.textSpent += BAKE_TEXT_CALL_ESTIMATE;
   state.spent += BAKE_TEXT_CALL_ESTIMATE;
+  const avoidTitles = await previousDayTitles(env, state.day);
   let parsed;
   try {
+    const raw = await callText(env, batch, {
+      day: state.day,
+      batchIndex,
+      usedWords: usedWordsFromState(state),
+      avoidTitles,
+    });
     parsed = parseCatalogBatch(
-      await callText(env, batch),
+      raw,
       expected,
-      batch.map(g => g.key)
+      batch.map(g => g.key),
+      { avoidTitles }
     );
   } catch (err) {
     parsed = {

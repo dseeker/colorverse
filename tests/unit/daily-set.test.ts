@@ -28,8 +28,21 @@ const manifest = {
 };
 
 const catalog = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   date: DAY,
+  categories: [
+    {
+      key: "animals_pets",
+      group: "animals_pets",
+      title: "Animals Pets",
+      description: "Coloring pages of Cat, Dog.",
+      keywords: ["animals", "pets"],
+      icon: "fas fa-palette",
+      order: 0,
+      featured: true,
+      source: "fallback",
+    },
+  ],
   groups: { animals_pets: { cat: { title: "Sleepy Cat", description: "A cat." } } },
 };
 
@@ -350,7 +363,7 @@ describe("schema checks in loadDay, itemDescription and itemKeywords", () => {
     const rejected = warn.mock.calls.filter(call => String(call[0]).includes("manifest rejected"));
     expect(rejected).toHaveLength(1);
     expect(await loadArchiveDay(DAY)).toBeNull();
-    stubArchive({ [`${BASE}/${DAY}/manifest.json`]: { ...manifest, schemaVersion: 2 } });
+    stubArchive({ [`${BASE}/${DAY}/manifest.json`]: { ...manifest, schemaVersion: 3 } });
     await expect(loadDay("2027-01-07")).rejects.toMatchObject({ status: 0 });
     warn.mockRestore();
   });
