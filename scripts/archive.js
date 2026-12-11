@@ -45,7 +45,8 @@ export async function writeIndex(dir) {
   await fs.writeFile(path.join(dir, "index.json"), JSON.stringify({ files: rows }, null, 2));
   await fs.writeFile(
     path.join(dir, "_headers"),
-    "/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=31536000, immutable\n"
+    "/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=300\n" +
+      "/*.webp\n  Cache-Control: public, max-age=31536000, immutable\n"
   );
   return { files: rows.length };
 }

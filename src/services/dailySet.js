@@ -53,7 +53,8 @@ export function utcToday(now = new Date()) {
 
 // --- fetchJson start ---
 async function fetchJson(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+  // no-cache: revalidate with the server, so a copy cached before a new day was published is not reused.
+  const res = await fetch(url, { cache: "no-cache", signal: AbortSignal.timeout(5000) });
   if (!res.ok) {
     const err = new Error(`${url} HTTP ${res.status}`);
     err.status = res.status;
