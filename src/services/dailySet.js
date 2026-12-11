@@ -11,39 +11,18 @@
  */
 import { resolveSlot, styleDisplayName } from "../shared/fallback.js";
 import * as view from "../shared/archive-view.js";
+import { CATEGORIES } from "../shared/categories.js";
+import { validateCatalog, validateManifest } from "../shared/schema.js";
 
 // In-memory caches for the page session: one manifest per day, one index per month.
 const dayCache = new Map();
 const indexCache = new Map();
 
-// Site category key -> bake group key. Categories with no entry (memes,
-// spicy_bold) pick a subject from every baked group.
-export const CATEGORY_GROUPS = {
-  animals: "animals_pets",
-  birds: "animals_pets",
-  ocean: "animals_pets",
-  fantasy: "fantasy_unicorns",
-  mythical: "fantasy_unicorns",
-  dinosaurs: "dinosaurs",
-  mandalas: "mandalas_patterns",
-  abstract: "mandalas_patterns",
-  adult_zen: "mandalas_patterns",
-  tribal_ethnic: "mandalas_patterns",
-  nature: "nature_flowers",
-  flowers: "nature_flowers",
-  vehicles: "vehicles_machines",
-  steampunk: "vehicles_machines",
-  space: "space_tech",
-  gaming_tech: "space_tech",
-  food: "food_treats",
-  architecture: "places_architecture",
-  vintage_retro: "places_architecture",
-  sports: "sports_music",
-  music_dance: "sports_music",
-  children_characters: "kids_preschool",
-  holidays: "holidays_seasons",
-  seasonal: "seasonal",
-};
+// Site category key -> bake group key, derived from src/shared/categories.js.
+// Categories with no group (memes, spicy_bold) are absent and pick a subject from every baked group.
+export const CATEGORY_GROUPS = Object.fromEntries(
+  CATEGORIES.filter(category => category.group).map(category => [category.key, category.group])
+);
 
 // --- utcToday start ---
 export function utcToday(now = new Date()) {
@@ -53,7 +32,8 @@ export function utcToday(now = new Date()) {
 
 // --- fetchJson start ---
 async function fetchJson(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+  // no-cache: revalidate with the server, so a copy cached before a new day was published is not reused.
+  const res = await fetch(url, { cache: "no-cache", signal: AbortSignal.timeout(5000) });
   if (!res.ok) {
     const err = new Error(`${url} HTTP ${res.status}`);
     err.status = res.status;
@@ -63,19 +43,44 @@ async function fetchJson(url) {
 }
 // --- fetchJson end ---
 
+// --- warnOnce start ---
+const warned = new Set();
+function warnOnce(message) {
+  if (!warned.has(message)) {
+    warned.add(message);
+    console.warn(message);
+  }
+}
+// --- warnOnce end ---
+
 // --- loadDay start ---
 // manifest.json is fetched once per day and kept in memory. The catalog is optional.
+// A manifest that fails validation (or has an unknown schemaVersion) makes the day
+// unavailable (error with status 0, so the fallback runs); a catalog that fails
+// validation is dropped and the manifest still loads.
 export function loadDay(date) {
   if (!dayCache.has(date)) {
     const promise = Promise.all([
       fetchJson(view.manifestUrl(date)),
       fetchJson(view.catalogUrl(date)).catch(() => null),
-    ]).then(([manifest, catalog]) => ({
-      date,
-      base: view.archiveBase(date),
-      manifest,
-      catalog,
-    }));
+    ]).then(([manifest, rawCatalog]) => {
+      const manifestCheck = validateManifest(manifest);
+      if (!manifestCheck.ok) {
+        warnOnce(`[archive] ${date} manifest rejected: ${manifestCheck.errors[0]}`);
+        const err = new Error(`${date} manifest invalid: ${manifestCheck.errors[0]}`);
+        err.status = 0;
+        throw err;
+      }
+      let catalog = rawCatalog;
+      if (catalog !== null) {
+        const catalogCheck = validateCatalog(catalog);
+        if (!catalogCheck.ok) {
+          warnOnce(`[archive] ${date} catalog rejected: ${catalogCheck.errors[0]}`);
+          catalog = null;
+        }
+      }
+      return { date, base: view.archiveBase(date), manifest, catalog };
+    });
     promise.catch(() => dayCache.delete(date));
     dayCache.set(date, promise);
   }
@@ -96,16 +101,19 @@ export function loadIndex(date) {
 // --- loadIndex end ---
 
 // --- loadTodaySet start ---
-// Today's manifest, or the newest baked day in the month's index when today is not baked yet.
+// The newest baked day in the month's index (on or before today). Going through the
+// index first avoids a 404 for a day that is not baked yet. Only when the index is
+// unavailable is today's manifest tried directly.
 export async function loadTodaySet(today = utcToday()) {
+  let index = null;
   try {
-    return await loadDay(today);
-  } catch (err) {
-    if (err.status !== 404) {
-      throw err;
-    }
+    index = await loadIndex(today);
+  } catch {
+    index = null;
   }
-  const index = await loadIndex(today);
+  if (!index) {
+    return loadDay(today);
+  }
   const date = view.pickDayFromIndex(index, today);
   if (!date) {
     throw new Error("no baked day in the archive yet");
@@ -241,7 +249,7 @@ export function hasArchiveGroup(categoryKey) {
 // The items of a category page in archive mode: the subjects of the category's
 // group that have at least one ok slot in this day's manifest, in subject-id
 // order. The routing key of an item is its subjectId. [] for an unmapped category.
-export function archiveCategoryItems(manifest, categoryKey) {
+export function archiveCategoryItems(manifest, categoryKey, catalog = null) {
   const groupKey = Object.hasOwn(CATEGORY_GROUPS, categoryKey)
     ? CATEGORY_GROUPS[categoryKey]
     : null;
@@ -256,10 +264,47 @@ export function archiveCategoryItems(manifest, categoryKey) {
   return [...ids].sort().map(subjectId => ({
     groupKey,
     subjectId,
-    title: view.titleFromSubjectId(subjectId),
+    title: itemTitle(catalog, groupKey, subjectId),
+    description: itemDescription(catalog, groupKey, subjectId),
+    keywords: itemKeywords(catalog, groupKey, subjectId),
   }));
 }
 // --- archiveCategoryItems end ---
+
+// --- itemTitle start ---
+// The model's title when the bake produced one (source "model"); otherwise a
+// readable name from the subject id. Older catalogs hold cut-off fallback titles,
+// which have no source and are never shown.
+export function itemTitle(catalog, groupKey, subjectId) {
+  const entry = catalog?.groups?.[groupKey]?.[subjectId];
+  if (entry?.source === "model" && typeof entry.title === "string" && entry.title.trim()) {
+    return entry.title.trim();
+  }
+  return view.titleFromSubjectId(subjectId);
+}
+// --- itemTitle end ---
+
+// --- itemDescription start ---
+// The model's description when the bake produced one (source "model"), otherwise null.
+export function itemDescription(catalog, groupKey, subjectId) {
+  const entry = catalog?.groups?.[groupKey]?.[subjectId];
+  if (entry?.source === "model" && typeof entry.description === "string" && entry.description.trim()) {
+    return entry.description.trim();
+  }
+  return null;
+}
+// --- itemDescription end ---
+
+// --- itemKeywords start ---
+// The model's keywords (source "model"), otherwise [].
+export function itemKeywords(catalog, groupKey, subjectId) {
+  const entry = catalog?.groups?.[groupKey]?.[subjectId];
+  if (entry?.source === "model" && Array.isArray(entry.keywords)) {
+    return entry.keywords.filter(word => typeof word === "string" && word.trim());
+  }
+  return [];
+}
+// --- itemKeywords end ---
 
 // --- cardStyleOptions start ---
 // Options of the per-card style select: the free styles baked for this subject

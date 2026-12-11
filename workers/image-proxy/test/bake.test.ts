@@ -3,6 +3,10 @@ import worker from "../src/index.js";
 import {
   BAKE_FAILURE_BREAK,
   BAKE_TEXT_MODEL,
+  BAKE_TEXT_CALL_ESTIMATE,
+  fallbackText,
+  redactStatus,
+  statusPayload,
   BAKE_STAGE_TTL_SECONDS,
   freshState,
   jpegSize,
@@ -77,14 +81,17 @@ function allTextItems(): Record<string, { title: string; description: string }> 
 // --- allTextItems end ---
 
 // --- makeAI start ---
-function makeAI(options: { text?: string; imageError?: string } = {}) {
+function makeAI(options: { text?: string | string[]; imageError?: string } = {}) {
   const calls: Array<{ model: string; input: any }> = [];
   return {
     calls,
     async run(model: string, input: any) {
       calls.push({ model, input });
       if (model === BAKE_TEXT_MODEL) {
-        const response = options.text ?? JSON.stringify({ items: allTextItems() });
+        const textCalls = calls.filter(c => c.model === BAKE_TEXT_MODEL).length;
+        const response = Array.isArray(options.text)
+          ? options.text[Math.min(textCalls, options.text.length) - 1]
+          : (options.text ?? JSON.stringify({ items: allTextItems() }));
         return { response };
       }
       if (options.imageError) {
@@ -132,7 +139,7 @@ describe("text step", () => {
     expect(ai.calls[0].model).toBe(BAKE_TEXT_MODEL);
     const state = await loadState(kv, DAY);
     expect(state.textDone).toEqual([0]);
-    expect(state.textSpent).toBe(86);
+    expect(state.textSpent).toBe(BAKE_TEXT_CALL_ESTIMATE);
     expect(state.catalog[textBatches()[0][0].key]).toBeDefined();
   });
 
@@ -147,6 +154,100 @@ describe("text step", () => {
     const state = await loadState(kv, DAY);
     expect(state.textDone).toEqual([0]);
     expect(state.catalog[textBatches()[0][0].key]).toBeDefined();
+  });
+});
+
+// --- itemsExcept start ---
+function itemsExcept(missing: string[]) {
+  const items: Record<string, any> = {};
+  const batch0 = textBatches()[0].flatMap((g: any) => g.subjects.map((s: any) => s.id));
+  for (const id of batch0) {
+    if (!missing.includes(id)) {
+      items[id] = {
+        title: `Title ${id}`,
+        description: `A coloring page of ${id}.`,
+        keywords: ["one", "two", "three"],
+      };
+    }
+  }
+  return JSON.stringify({ items });
+}
+// --- itemsExcept end ---
+
+describe("text step acceptance and fallback", () => {
+  it("accepts a batch with 1 of 8 subjects missing and fills only that one", async () => {
+    const kv = makeKV();
+    const group = textBatches()[0][0];
+    const missing = group.subjects[0].id;
+    const ai = makeAI({ text: itemsExcept([missing]) });
+    const result: any = await runBakeTick(makeEnv(ai, kv), NOW);
+    expect(result.outcome).toBe("partial");
+    const state: any = await loadState(kv, DAY);
+    expect(state.textDone).toEqual([0]);
+    expect(ai.calls).toHaveLength(1);
+    expect(state.catalog[group.key][missing].source).toBe("fallback");
+    for (const s of group.subjects.slice(1)) {
+      expect(state.catalog[group.key][s.id].source).toBe("model");
+    }
+    expect(state.textErrors).toHaveLength(1);
+  });
+
+  it("retries below 75% valid, then accepts the valid items", async () => {
+    const kv = makeKV();
+    const ids = textBatches()[0].flatMap((g: any) => g.subjects.map((s: any) => s.id));
+    const missing = ids.slice(0, Math.ceil(ids.length * 0.4));
+    const ai = makeAI({ text: itemsExcept(missing) });
+    const env = makeEnv(ai, kv);
+    const first: any = await runBakeTick(env, NOW);
+    expect(first.outcome).toBe("retry");
+    expect((await loadState(kv, DAY)).textDone).toEqual([]);
+    const second: any = await runBakeTick(env, NOW);
+    expect(second.outcome).toBe("partial");
+    const state: any = await loadState(kv, DAY);
+    expect(state.textDone).toEqual([0]);
+    expect(state.textErrors).toHaveLength(2);
+    const catalog = state.catalog[textBatches()[0][0].key];
+    const firstSubject = textBatches()[0][0].subjects.find((s: any) => missing.includes(s.id));
+    expect(catalog[firstSubject.id].source).toBe("fallback");
+    const sources = Object.values(state.catalog).flatMap((g: any) =>
+      Object.values(g).map((e: any) => e.source)
+    );
+    expect(sources).toContain("model");
+  });
+
+  it("records textErrors (max 8, 160 chars) and truncates them in public status", async () => {
+    const kv = makeKV();
+    const env = makeEnv(makeAI({ text: "x".repeat(500) }), kv);
+    await runBakeTick(env, NOW);
+    const state: any = await loadState(kv, DAY);
+    expect(state.textErrors).toHaveLength(1);
+    expect(state.textErrors[0]).toMatch(/^batch 0: /);
+    state.textErrors = Array.from({ length: 12 }, () => "e".repeat(400));
+    const redacted: any = redactStatus(statusPayload(state));
+    expect(redacted.textErrors.every((e: string) => e.length <= 160)).toBe(true);
+  });
+
+  it("builds readable fallbacks that are never cut mid-phrase", () => {
+    expect(fallbackText({ id: "trex", prompt: "a T-rex standing tall" })).toMatchObject({
+      title: "T-Rex",
+      keywords: ["trex"],
+      source: "fallback",
+    });
+    expect(fallbackText({ id: "dino-volcano", prompt: "x" }).title).toBe("Dino Volcano");
+    expect(fallbackText({ id: "fire-truck", prompt: "x" }).title).toBe("Fire Truck");
+    const all = textBatches()
+      .flat()
+      .flatMap((g: any) => g.subjects);
+    for (const s of all) {
+      const fb = fallbackText(s);
+      expect(fb.title).not.toMatch(/\b(with|on|a|of)$/);
+      expect(fb.description.length).toBeLessThanOrEqual(200);
+      expect(fb.description).toMatch(/\.$/);
+      expect(fb.description).not.toMatch(/\b(with|on|a|of)\.$/i);
+    }
+    const long = fallbackText({ id: "x", prompt: "word ".repeat(60) + "with" });
+    expect(long.description.length).toBeLessThanOrEqual(200);
+    expect(long.description).not.toMatch(/\b(with|on|a|of)\.$/i);
   });
 });
 
@@ -283,6 +384,37 @@ describe("routes", () => {
     );
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("image/jpeg");
+  });
+});
+
+describe("text rerun", () => {
+  it("refuses without the admin token", async () => {
+    const kv = makeKV();
+    await seedState(kv);
+    const res = await worker.fetch(
+      new Request(`${BASE}/bake/rerun-text?day=${DAY}`, { method: "POST" }),
+      makeEnv(makeAI(), kv, { CRON_ADMIN_TOKEN: "t" }),
+      { waitUntil: () => {} } as any
+    );
+    expect(res.status).toBe(401);
+    expect((await loadState(kv, DAY)).textDone).toEqual([0, 1, 2, 3]);
+  });
+
+  it("clears the text pass for the day with the admin token", async () => {
+    const kv = makeKV();
+    await seedState(kv, { textSpent: 344 });
+    const res = await worker.fetch(
+      new Request(`${BASE}/bake/rerun-text?day=${DAY}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer t" },
+      }),
+      makeEnv(makeAI(), kv, { CRON_ADMIN_TOKEN: "t" }),
+      { waitUntil: () => {} } as any
+    );
+    expect(res.status).toBe(200);
+    const state = await loadState(kv, DAY);
+    expect(state.textDone).toEqual([]);
+    expect(state.textSpent).toBe(0);
   });
 });
 

@@ -191,32 +191,77 @@ export function imagePromptFor(slot) {
 
 /**
  * Parse and validate one text batch from the model. Accepts a JSON object
- * {"items": {"<subjectId>": {"title", "description"}}} optionally wrapped in a
- * code fence. Every expected subject must be present with short strings.
+ * {"items": {"<subjectId>": {"title", "description", "keywords"?}}}. Reasoning
+ * blocks, code fences and any text around the outer braces are stripped first.
+ * Results are per subject: valid items, the invalid ids with a reason, and a
+ * validCount. `ok` means every expected subject is valid.
  */
+// --- extractJsonText start ---
+export function extractJsonText(raw) {
+  let text = String(raw ?? "");
+  text = text.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, "");
+  text = text.replace(/```(?:json)?/gi, "");
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  if (first === -1 || last <= first) {
+    return text.trim();
+  }
+  return text.slice(first, last + 1);
+}
+// --- extractJsonText end ---
+
+// --- sanitizeKeywords start ---
+export function sanitizeKeywords(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const out = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const word = entry.trim().toLowerCase();
+    if (word.length === 0 || word.length > 30 || out.includes(word)) {
+      continue;
+    }
+    out.push(word);
+    if (out.length === 6) {
+      break;
+    }
+  }
+  return out;
+}
+// --- sanitizeKeywords end ---
+
 // --- parseCatalogBatch start ---
 export function parseCatalogBatch(raw, expectedSubjectIds) {
-  const errors = [];
-  let text = String(raw ?? "").trim();
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fence) {
-    text = fence[1].trim();
-  }
+  const fail = reason => ({
+    ok: false,
+    items: {},
+    errors: [reason],
+    invalid: expectedSubjectIds.map(id => ({ id, reason })),
+    validCount: 0,
+  });
   let data;
   try {
-    data = JSON.parse(text);
+    data = JSON.parse(extractJsonText(raw));
   } catch (err) {
-    return { ok: false, items: {}, errors: [`not JSON: ${err.message}`] };
+    return fail(`not JSON: ${err.message}`);
   }
   const items = data?.items;
   if (!items || typeof items !== "object") {
-    return { ok: false, items: {}, errors: ["missing items object"] };
+    return fail("missing items object");
   }
   const out = {};
+  const invalid = [];
   for (const id of expectedSubjectIds) {
     const entry = items[id];
-    if (!entry || typeof entry.title !== "string" || typeof entry.description !== "string") {
-      errors.push(`missing or invalid ${id}`);
+    if (!entry) {
+      invalid.push({ id, reason: "missing" });
+      continue;
+    }
+    if (typeof entry.title !== "string" || typeof entry.description !== "string") {
+      invalid.push({ id, reason: "title or description not a string" });
       continue;
     }
     const title = entry.title.trim();
@@ -227,12 +272,18 @@ export function parseCatalogBatch(raw, expectedSubjectIds) {
       description.length < 5 ||
       description.length > 200
     ) {
-      errors.push(`length out of range for ${id}`);
+      invalid.push({ id, reason: "length out of range" });
       continue;
     }
-    out[id] = { title, description };
+    out[id] = { title, description, keywords: sanitizeKeywords(entry.keywords), source: "model" };
   }
-  return { ok: errors.length === 0, items: out, errors };
+  return {
+    ok: invalid.length === 0,
+    items: out,
+    errors: invalid.map(({ id, reason }) => `${id}: ${reason}`),
+    invalid,
+    validCount: expectedSubjectIds.length - invalid.length,
+  };
 }
 // --- parseCatalogBatch end ---
 
@@ -264,10 +315,15 @@ export function canSpendText(textSpent, estimate = 86, cap = TEXT_CAP_NEURONS) {
 // --- textSystemPrompt start ---
 export function textSystemPrompt() {
   return (
-    "You write short catalog entries for a children's and adult coloring-page site. " +
-    'Reply with ONLY a JSON object: {"items": {"<subjectId>": {"title": "...", "description": "..."}}}. ' +
-    "Titles are 2 to 6 words. Descriptions are one friendly sentence of 5 to 25 words. " +
-    "Never mention art styles, colours or drawing techniques."
+    "You write catalog entries for a children's and adult coloring-page site. " +
+    'Reply with ONLY a JSON object, no other text: {"items": {"<subjectId>": {"title": "...", "description": "...", "keywords": ["...", "..."]}}}. ' +
+    "Include every subjectId you are given, exactly as written. " +
+    "Title: creative, evocative and specific to the subject, 2 to 6 words. " +
+    'Never use generic words such as "Coloring Page" or "Sample". ' +
+    'Good titles: "Brave Little Roadster", "Big Rig at Sunset Dock", "Wind-Skimming Jetliner". ' +
+    "Description: one friendly sentence of 8 to 25 words that describes the picture. " +
+    "Keywords: 3 to 5 lowercase single words or short phrases. " +
+    "Never mention colours, art styles or drawing techniques."
   );
 }
 // --- textSystemPrompt end ---
@@ -281,6 +337,7 @@ export function textUserPrompt(groups) {
       lines.push(`- subjectId "${subject.id}": ${subject.prompt}`);
     }
   }
+  lines.push("Every subjectId above must appear in items.");
   return lines.join("\n");
 }
 // --- textUserPrompt end ---

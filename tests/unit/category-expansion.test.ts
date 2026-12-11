@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import vm from "node:vm";
+import { contentCategories } from "../../src/shared/categories.js";
 
 const source = readFileSync(resolve(__dirname, "../../src/app.js"), "utf8");
 const section = (start: string, end: string) =>
@@ -39,6 +40,7 @@ function createLoader(handler?: (prompt: string) => unknown) {
   const sandbox = {
     WORKER_IMAGE_MODE: false,
     STATIC_MODE: false,
+    CONTENT_CATEGORY_KEYS: contentCategories().map(category => category.key),
     siteData: { categories: { animals: original } },
     callAIAPI,
     saveToCache,

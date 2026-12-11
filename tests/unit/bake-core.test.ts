@@ -256,6 +256,53 @@ describe("parseCatalogBatch (V7 validation)", () => {
       ids
     );
     expect(long.errors.join(" ")).toContain("cat");
+    expect(long.ok).toBe(false);
+    expect(long.validCount).toBe(1);
+    expect(long.invalid).toEqual([{ id: "cat", reason: "length out of range" }]);
+  });
+
+  it("returns per-subject results and marks valid items as model", () => {
+    const result = parseCatalogBatch(
+      JSON.stringify({ items: { cat: { title: "Curious Cat", description: "A cat sits." } } }),
+      ids
+    );
+    expect(result.ok).toBe(false);
+    expect(result.validCount).toBe(1);
+    expect(result.items.cat.source).toBe("model");
+    expect(result.items.dog).toBeUndefined();
+    expect(result.invalid).toEqual([{ id: "dog", reason: "missing" }]);
+  });
+
+  it("strips think blocks, fences and surrounding text", () => {
+    const json = JSON.stringify({
+      items: {
+        cat: { title: "Cat", description: "A cat {here}." },
+        dog: { title: "Dog", description: "A dog." },
+      },
+    });
+    const raw = `<think>I will {plan} this</think>\nSure! Here it is:\n\`\`\`json\n${json}\n\`\`\`\nHope that helps.`;
+    const result = parseCatalogBatch(raw, ids);
+    expect(result.ok).toBe(true);
+    expect(result.validCount).toBe(2);
+  });
+
+  it("treats keywords as optional and sanitises them", () => {
+    const result = parseCatalogBatch(
+      JSON.stringify({
+        items: {
+          cat: {
+            title: "Cat",
+            description: "A cat.",
+            keywords: [" Whiskers ", 5, "", "x".repeat(31), "tail", "a", "b", "c", "d", "e"],
+          },
+          dog: { title: "Dog", description: "A dog.", keywords: "nope" },
+        },
+      }),
+      ids
+    );
+    expect(result.ok).toBe(true);
+    expect(result.items.cat.keywords).toEqual(["whiskers", "tail", "a", "b", "c", "d"]);
+    expect(result.items.dog.keywords).toEqual([]);
   });
 });
 

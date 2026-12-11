@@ -233,22 +233,55 @@ class ColoringTipsManager {
     this.showTip(randomIndex);
   }
 
+  // --- canAutoShowTip start ---
+  /**
+   * The automatic tip shows at most once per session and never on narrow screens
+   * (it covers cards on phones). The manual shortcut is not limited.
+   */
+  canAutoShowTip() {
+    if (typeof window !== "undefined" && window.innerWidth < 640) {
+      return false;
+    }
+    try {
+      return sessionStorage.getItem("cv_tip_seen") !== "1";
+    } catch {
+      return true;
+    }
+  }
+  // --- canAutoShowTip end ---
+
+  // --- markTipSeen start ---
+  markTipSeen() {
+    try {
+      sessionStorage.setItem("cv_tip_seen", "1");
+    } catch {
+      // storage unavailable: the tip may show again, which is harmless
+    }
+  }
+  // --- markTipSeen end ---
+
+  // --- startAutoRotation start ---
   /**
    * Start auto-rotation of tips
    */
   startAutoRotation() {
-    // Show first tip after 5 seconds
+    // Show the first tip after 5 seconds, once per session, not on phones
     setTimeout(() => {
-      this.showRandomTip();
+      if (this.canAutoShowTip()) {
+        this.markTipSeen();
+        this.showRandomTip();
+      }
     }, 5000);
 
-    // Rotate every 30 seconds
+    // Later rotations obey the same rule, so after the first tip they do nothing
     this.autoRotateInterval = setInterval(() => {
-      if (!this.isVisible) {
+      if (!this.isVisible && this.canAutoShowTip()) {
+        this.markTipSeen();
         this.nextTip();
       }
     }, 30000);
   }
+  // --- startAutoRotation end ---
 
   /**
    * Stop auto-rotation

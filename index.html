@@ -542,6 +542,75 @@
             background-image: url("data:image/svg+xml,%3Csvg width='100' height='100' viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M11 18c3.866 0 7-3.134 7-7s-3.134-7-7-7-7 3.134-7 7 3.134 7 7 7zm48 25c3.866 0 7-3.134 7-7s-3.134-7-7-7-7 3.134-7 7 3.134 7 7 7zm-43-7c1.657 0 3-1.343 3-3s-1.343-3-3-3-3 1.343-3 3 1.343 3 3 3zm63 31c1.657 0 3-1.343 3-3s-1.343-3-3-3-3 1.343-3 3 1.343 3 3 3zM34 90c1.657 0 3-1.343 3-3s-1.343-3-3-3-3 1.343-3 3 1.343 3 3 3zm56-76c1.657 0 3-1.343 3-3s-1.343-3-3-3-3 1.343-3 3 1.343 3 3 3zM12 86c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm28-65c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm23-11c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm-6 60c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm29 22c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zM32 63c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm57-13c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm-9-21c1.105 0 2-.895 2-2s-.895-2-2-2-2 .895-2 2 .895 2 2 2zM60 91c1.105 0 2-.895 2-2s-.895-2-2-2-2 .895-2 2 .895 2 2 2zM35 41c1.105 0 2-.895 2-2s-.895-2-2-2-2 .895-2 2 .895 2 2 2zM12 60c1.105 0 2-.895 2-2s-.895-2-2-2-2 .895-2 2 .895 2 2 2z' fill='%23ffffff' fill-opacity='0.1' fill-rule='evenodd'/%3E%3C/svg%3E");
             opacity: 0.1;
         }
+
+        /* ---- Audit fixes (responsive, touch targets, dark mode) ---- */
+        /* Content offset follows the measured header height (--header-h, set by app.js) */
+        :root { --header-h: 3.5rem; }
+        @media (min-width: 640px) { :root { --header-h: 5rem; } }
+        #page-container { padding-top: var(--header-h); }
+
+        /* Decorative splashes must never widen the page */
+        .paint-splash { position: fixed; pointer-events: none; }
+
+        .ad-container .ad-label { font-size: 12px; }
+
+        /* A flex input must be allowed to shrink (search page form overflowed on phones) */
+        #search-form input { min-width: 0; }
+
+        /* Category chips break at spaces only */
+        .cv-chip { overflow-wrap: normal; word-break: normal; hyphens: manual; }
+
+        /* Archive cards: the link and the style select are siblings inside one box */
+        .archive-card .category-card:hover { transform: none; box-shadow: none; }
+        .archive-card .category-card::after { display: none; }
+
+        /* Short landscape phones: the header scrolls away instead of covering the page */
+        @media (max-height: 480px) and (pointer: coarse) {
+            header.fixed { position: absolute; }
+        }
+
+        /* Phones: header fits the width, targets are at least 44x44, title above image */
+        @media (max-width: 640px), (max-height: 480px) and (pointer: coarse) {
+            header .container { flex-wrap: wrap; row-gap: 4px; }
+            header nav .order-2 > * { margin-left: 0; margin-right: 4px; }
+            header nav .order-2 > :last-child { margin-right: 0; }
+            header a, header button, header select {
+                min-width: 44px; min-height: 44px;
+                display: inline-flex; align-items: center; justify-content: center;
+            }
+            header #cache-status-indicator { min-height: 44px; }
+            header .relative > select { padding-right: 2rem; }
+            header #language-selector { width: 48px; }
+
+            div.carousel { padding-bottom: 3.75rem; }
+            #carousel-prev, #carousel-next {
+                top: auto; bottom: 0; transform: none;
+                width: 44px; height: 44px;
+                display: inline-flex; align-items: center; justify-content: center;
+            }
+            #carousel-prev { left: calc(50% - 48px); right: auto; }
+            #carousel-next { right: calc(50% - 48px); left: auto; }
+
+            main button, main select, main input, .favorite-toggle-btn { min-height: 44px; }
+            #main-content a:not(.category-card):not(:has(img)) { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+            #main-content a.block:not(.category-card):not(:has(img)), #main-content a.w-full:not(.category-card):not(:has(img)), #main-content a.flex-1:not(.category-card):not(:has(img)),
+            #main-content a.text-center:not(.category-card):not(:has(img)) { display: flex; justify-content: center; }
+            #palettes-overlay button { min-width: 44px; min-height: 44px; }
+            button[aria-label="Show coloring tip"] { min-width: 44px; min-height: 48px; }
+            footer button { min-width: 44px; }
+            main nav[aria-label="Pagination"] button,
+            main nav[aria-label="Pagination"] span { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+            .coloring-tip .tip-close { min-width: 44px; min-height: 44px; top: 0; right: 0; }
+
+            footer a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; justify-content: center; }
+            footer li a, footer p a { justify-content: flex-start; }
+            footer input, footer button { min-height: 44px; }
+            footer ul.space-y-2 > li + li { margin-top: 0; }
+
+            .item-page { display: flex; flex-direction: column; }
+            .item-page > nav { order: -2; }
+            .item-page > h1 { order: -1; margin-top: 0; }
+        }
     </style>
     <script>
         // Extend Tailwind config with our theme colors
@@ -1458,6 +1527,16 @@
          runs before the deferred DOMContentLoaded handler in app.js. -->
     <script type="module" src="src/services/searchManager.js"></script>
     <script src="src/app.js"></script>
+    <!-- Shared modules for the classic app.js: the style list and the category list
+         (DATA-PLAN decisions 2 and 3). Module scripts run before DOMContentLoaded,
+         which is when app.js reads window.CV_STYLES and window.CV_CATEGORIES. -->
+    <script type="module">
+        import { COLORING_STYLES } from "./src/shared/prompts.js";
+        import { CATEGORIES } from "./src/shared/categories.js";
+        window.CV_STYLES = COLORING_STYLES;
+        window.CV_CATEGORIES = CATEGORIES;
+        window.cvModulesReady = Promise.resolve();
+    </script>
 
     <!-- Theme Switcher, Language Switcher and Refresh Script -->
     <script>

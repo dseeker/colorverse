@@ -16,6 +16,7 @@ const row = (group: string, subjectId: string, style: string, status = "ok") => 
 // --- row end ---
 
 const manifest = {
+  schemaVersion: 1,
   date: DAY,
   slots: [
     row("animals_pets", "cat", "classic"),
@@ -27,6 +28,7 @@ const manifest = {
 };
 
 const catalog = {
+  schemaVersion: 1,
   date: DAY,
   groups: { animals_pets: { cat: { title: "Sleepy Cat", description: "A cat." } } },
 };
@@ -97,6 +99,18 @@ describe("archive loaders and item mapping (mocked archive)", () => {
     const { loadArchiveDay } = await import("../../src/services/dailySet.js");
     const day = await loadArchiveDay("2027-01-08");
     expect(day?.date).toBe("2027-01-06");
+  });
+
+  it("goes straight to the newest baked day without asking for today when the index answers", async () => {
+    const fetchMock = stubArchive({
+      [`${BASE}/2027-01-06/manifest.json`]: prior,
+      [`${BASE}/index.json`]: { files: [{ path: "2027-01-06/manifest.json", bytes: 1 }] },
+    });
+    const { loadArchiveDay } = await import("../../src/services/dailySet.js");
+    const day = await loadArchiveDay("2027-01-08");
+    expect(day?.date).toBe("2027-01-06");
+    const urls = fetchMock.mock.calls.map(call => String(call[0]));
+    expect(urls.some(url => url.includes("2027-01-08"))).toBe(false);
   });
 
   it("returns null when the archive is unreachable or has no baked page", async () => {

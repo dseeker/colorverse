@@ -34,7 +34,9 @@ function stateWithOk(okCount: number) {
   const state: any = {
     day: DAY,
     complete: false,
-    catalog: { a: { x: { title: "T", description: "D" } } },
+    catalog: {
+      a: { x: { title: "Title", description: "D", keywords: ["k1", "k2"], source: "model" } },
+    },
     slots: {},
   };
   slots.slice(0, okCount).forEach(slot => {

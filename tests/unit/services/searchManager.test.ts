@@ -323,3 +323,24 @@ describe("SearchManager", () => {
     expect(mockElement._html).toContain("&lt;script&gt;");
   });
 });
+
+// --- whole-word ranking test start ---
+describe("SearchManager whole-word ranking", () => {
+  it("ranks whole-word matches above substring matches", () => {
+    searchManager.buildSearchIndex({
+      places: {
+        title: "Places",
+        items: {
+          a: { title: "Cathedral Spires" },
+          b: { title: "Catacomb Stairs" },
+          c: { title: "Window Cat" },
+          d: { title: "Cat Nap" },
+        },
+      },
+    });
+    const titles = searchManager.search("cat").map(r => r.item.title);
+    expect(titles.slice(0, 2).sort()).toEqual(["Cat Nap", "Window Cat"]);
+    expect(titles).toHaveLength(4);
+  });
+});
+// --- whole-word ranking test end ---
