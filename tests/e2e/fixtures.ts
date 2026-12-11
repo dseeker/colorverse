@@ -13,10 +13,15 @@ async function installLocalFixtures(page: Page, baseURL: string, archive: MockAr
     if (url.origin === origin) {
       // Emulate a GitHub Pages mount while serving real files from the root.
       if (url.pathname.startsWith("/colorverse/")) {
-        const response = await route.fetch({
-          url: `${origin}${url.pathname.slice("/colorverse".length)}${url.search}`,
-        });
-        await route.fulfill({ response });
+        // A request the page cancels mid-way makes route.fetch/fulfill throw; that is not a failure.
+        try {
+          const response = await route.fetch({
+            url: `${origin}${url.pathname.slice("/colorverse".length)}${url.search}`,
+          });
+          await route.fulfill({ response });
+        } catch {
+          await route.abort().catch(() => {});
+        }
       } else {
         await route.continue();
       }
