@@ -254,6 +254,18 @@ export function humanize(id) {
 }
 // --- humanize end ---
 
+// --- titleFromSubjectId start ---
+// "dino-volcano" -> "Dino Volcano". The card and page title in archive mode; the
+// catalog titles are never used (many are cut-off fallbacks).
+export function titleFromSubjectId(subjectId) {
+  return String(subjectId ?? "")
+    .split(/[-_\s]+/)
+    .filter(word => word !== "")
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+// --- titleFromSubjectId end ---
+
 // --- findGroup start ---
 export function findGroup(groupKey) {
   return [...GROUPS, SEASONAL_GROUP].find(group => group.key === groupKey) ?? null;

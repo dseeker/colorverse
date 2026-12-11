@@ -165,6 +165,17 @@ class SearchManager {
       .slice(0, 50); // Limit to top 50 results
   }
 
+  // --- isWholeWord start ---
+  /**
+   * True when `term` appears in `text` as a whole word ("cat" in "Window Cat", not "Cathedral").
+   */
+  isWholeWord(text, term) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, "u").test(text);
+  }
+  // --- isWholeWord end ---
+
+  // --- calculateRelevance start ---
   /**
    * Calculate search relevance score
    */
@@ -176,6 +187,10 @@ class SearchManager {
       // Exact match in name gets highest score
       if (name === term) {
         score += 100;
+      }
+      // Whole word in the name ranks above a substring such as "Cathedral" for "cat"
+      else if (this.isWholeWord(name, term)) {
+        score += 90;
       }
       // Name starts with term
       else if (name.startsWith(term)) {
@@ -197,6 +212,7 @@ class SearchManager {
 
     return score;
   }
+  // --- calculateRelevance end ---
 
   /**
    * Display search results

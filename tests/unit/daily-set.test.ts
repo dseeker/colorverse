@@ -99,6 +99,18 @@ describe("archive loaders and item mapping (mocked archive)", () => {
     expect(day?.date).toBe("2027-01-06");
   });
 
+  it("goes straight to the newest baked day without asking for today when the index answers", async () => {
+    const fetchMock = stubArchive({
+      [`${BASE}/2027-01-06/manifest.json`]: prior,
+      [`${BASE}/index.json`]: { files: [{ path: "2027-01-06/manifest.json", bytes: 1 }] },
+    });
+    const { loadArchiveDay } = await import("../../src/services/dailySet.js");
+    const day = await loadArchiveDay("2027-01-08");
+    expect(day?.date).toBe("2027-01-06");
+    const urls = fetchMock.mock.calls.map(call => String(call[0]));
+    expect(urls.some(url => url.includes("2027-01-08"))).toBe(false);
+  });
+
   it("returns null when the archive is unreachable or has no baked page", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     stubArchive({ [`${BASE}/${DAY}/manifest.json`]: new TypeError("network down") });
@@ -213,3 +225,106 @@ describe("archive loaders and item mapping (mocked archive)", () => {
     expect(result.style).toBe("");
   });
 });
+
+// --- archive card tests start ---
+describe("archive category items and per-card styles", () => {
+  const cardManifest = {
+    date: DAY,
+    slots: [
+      row("dinosaurs", "trex", "classic"),
+      row("dinosaurs", "trex", "zentangle"),
+      row("dinosaurs", "trex", "mosaic"),
+      row("dinosaurs", "trex", "painted_preview"),
+      row("dinosaurs", "dino-volcano", "classic"),
+      row("dinosaurs", "dino-volcano", "fantasy"),
+      row("dinosaurs", "baby-dino", "classic", "absent"),
+      row("animals_pets", "dog", "classic"),
+      row("vehicles_machines", "fire-truck", "classic"),
+    ],
+  };
+  const day = { date: DAY, base: BASE, manifest: cardManifest };
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  it("lists only the baked subjects of the mapped group, in subject-id order", async () => {
+    const { archiveCategoryItems } = await import("../../src/services/dailySet.js");
+    const items = archiveCategoryItems(cardManifest, "dinosaurs");
+    expect(items.map(item => item.subjectId)).toEqual(["dino-volcano", "trex"]);
+    expect(items.map(item => item.title)).toEqual(["Dino Volcano", "Trex"]);
+    expect(items.every(item => item.groupKey === "dinosaurs")).toBe(true);
+    // two site categories share one group
+    expect(archiveCategoryItems(cardManifest, "animals").map(i => i.subjectId)).toEqual(["dog"]);
+    expect(archiveCategoryItems(cardManifest, "birds").map(i => i.subjectId)).toEqual(["dog"]);
+  });
+
+  it("hides categories without a group", async () => {
+    const { archiveCategoryItems, hasArchiveGroup } =
+      await import("../../src/services/dailySet.js");
+    expect(archiveCategoryItems(cardManifest, "memes")).toEqual([]);
+    expect(archiveCategoryItems(cardManifest, "spicy_bold")).toEqual([]);
+    expect(hasArchiveGroup("memes")).toBe(false);
+    expect(hasArchiveGroup("spicy_bold")).toBe(false);
+    expect(hasArchiveGroup("dinosaurs")).toBe(true);
+  });
+
+  it("offers classic first, then the other baked free styles alphabetically", async () => {
+    const { cardStyleOptions } = await import("../../src/services/dailySet.js");
+    const options = cardStyleOptions(cardManifest, "dinosaurs", "trex");
+    expect(options.map(option => option.value)).toEqual(["", "mosaic", "zentangle"]);
+    expect(options[0].label).toBe("Classic");
+    expect(options.map(option => option.value)).not.toContain("painted_preview");
+    expect(cardStyleOptions(cardManifest, "dinosaurs", "dino-volcano").map(o => o.value)).toEqual([
+      "",
+      "fantasy",
+    ]);
+    expect(cardStyleOptions(cardManifest, "dinosaurs", "nothing")).toEqual([]);
+  });
+
+  it("starts a card in its mixed pick, or in the global style", async () => {
+    const { resolveCardImage, bakedStyles, pickMixedStyle } =
+      await import("../../src/services/dailySet.js");
+    const args = { days: [day], groupKey: "dinosaurs", subjectId: "trex" };
+    const mixed = resolveCardImage({ ...args, selection: "mixed" });
+    const expected = pickMixedStyle(
+      bakedStyles(cardManifest, { groupKey: "dinosaurs", subjectId: "trex" }),
+      DAY,
+      "trex"
+    );
+    expect(mixed.selected).toBe(expected);
+    expect(mixed.url).toContain(`trex__${expected === "" ? "classic" : expected}.webp`);
+    const global = resolveCardImage({ ...args, selection: "zentangle" });
+    expect(global.selected).toBe("zentangle");
+    expect(global.url).toContain("trex__zentangle.webp");
+  });
+
+  it("lets a per-card style override the global one", async () => {
+    const { resolveCardImage } = await import("../../src/services/dailySet.js");
+    const args = { days: [day], groupKey: "dinosaurs", subjectId: "trex" };
+    const picked = resolveCardImage({ ...args, selection: "zentangle", override: "mosaic" });
+    expect(picked.selected).toBe("mosaic");
+    expect(picked.url).toContain("trex__mosaic.webp");
+    const classic = resolveCardImage({ ...args, selection: "mixed", override: "" });
+    expect(classic.selected).toBe("");
+    expect(classic.url).toContain("trex__classic.webp");
+    // a style the card does not have is ignored
+    const ignored = resolveCardImage({ ...args, selection: "zentangle", override: "kawaii" });
+    expect(ignored.selected).toBe("zentangle");
+  });
+
+  it("shows the style that is really shown when the global style is not baked", async () => {
+    const { resolveCardImage } = await import("../../src/services/dailySet.js");
+    const result = resolveCardImage({
+      days: [day],
+      groupKey: "dinosaurs",
+      subjectId: "dino-volcano",
+      selection: "zentangle",
+    });
+    expect(result.level).toBe(2);
+    expect(result.tag).toBe("Shown in Classic");
+    expect(result.selected).toBe("");
+    expect(result.url).toContain("dino-volcano__classic.webp");
+  });
+});
+// --- archive card tests end ---

@@ -239,3 +239,20 @@ describe("hasBakedPages", () => {
     expect(view.hasBakedPages({ slots: [{ status: "absent" }, { status: "ok" }] })).toBe(true);
   });
 });
+
+// --- titleFromSubjectId tests start ---
+describe("titleFromSubjectId", () => {
+  it("makes a title from the subject id", () => {
+    expect(view.titleFromSubjectId("dino-volcano")).toBe("Dino Volcano");
+    expect(view.titleFromSubjectId("fire-truck")).toBe("Fire Truck");
+    expect(view.titleFromSubjectId("dog")).toBe("Dog");
+    expect(view.titleFromSubjectId("numbers-123")).toBe("Numbers 123");
+    expect(view.titleFromSubjectId("letter_a")).toBe("Letter A");
+  });
+
+  it("copes with empty input", () => {
+    expect(view.titleFromSubjectId("")).toBe("");
+    expect(view.titleFromSubjectId(undefined)).toBe("");
+  });
+});
+// --- titleFromSubjectId tests end ---

@@ -9,7 +9,7 @@
  * Nothing here calls a paid API. If the archive does not answer, app.js keeps
  * the existing Worker /image path.
  */
-import { resolveSlot } from "../shared/fallback.js";
+import { resolveSlot, styleDisplayName } from "../shared/fallback.js";
 import * as view from "../shared/archive-view.js";
 
 // In-memory caches for the page session: one manifest per day, one index per month.
@@ -96,16 +96,19 @@ export function loadIndex(date) {
 // --- loadIndex end ---
 
 // --- loadTodaySet start ---
-// Today's manifest, or the newest baked day in the month's index when today is not baked yet.
+// The newest baked day in the month's index (on or before today). Going through the
+// index first avoids a 404 for a day that is not baked yet. Only when the index is
+// unavailable is today's manifest tried directly.
 export async function loadTodaySet(today = utcToday()) {
+  let index = null;
   try {
-    return await loadDay(today);
-  } catch (err) {
-    if (err.status !== 404) {
-      throw err;
-    }
+    index = await loadIndex(today);
+  } catch {
+    index = null;
   }
-  const index = await loadIndex(today);
+  if (!index) {
+    return loadDay(today);
+  }
   const date = view.pickDayFromIndex(index, today);
   if (!date) {
     throw new Error("no baked day in the archive yet");
@@ -228,3 +231,99 @@ export function resolveItemImage({ days, categoryKey, itemKey, selection }) {
   return { style, locked: false, url: result.url, level: result.level, tag: result.tag };
 }
 // --- resolveItemImage end ---
+
+// --- hasArchiveGroup start ---
+// True when the category has a bake group. Others (memes, spicy_bold) are hidden
+// from the lists while the archive is live.
+export function hasArchiveGroup(categoryKey) {
+  return Object.hasOwn(CATEGORY_GROUPS, categoryKey);
+}
+// --- hasArchiveGroup end ---
+
+// --- archiveCategoryItems start ---
+// The items of a category page in archive mode: the subjects of the category's
+// group that have at least one ok slot in this day's manifest, in subject-id
+// order. The routing key of an item is its subjectId. [] for an unmapped category.
+export function archiveCategoryItems(manifest, categoryKey) {
+  const groupKey = Object.hasOwn(CATEGORY_GROUPS, categoryKey)
+    ? CATEGORY_GROUPS[categoryKey]
+    : null;
+  if (!groupKey) {
+    return [];
+  }
+  const ids = new Set(
+    (manifest?.slots ?? [])
+      .filter(row => row.status === "ok" && row.group === groupKey)
+      .map(row => row.subjectId)
+  );
+  return [...ids].sort().map(subjectId => ({
+    groupKey,
+    subjectId,
+    title: view.titleFromSubjectId(subjectId),
+  }));
+}
+// --- archiveCategoryItems end ---
+
+// --- cardStyleOptions start ---
+// Options of the per-card style select: the free styles baked for this subject
+// that day, classic first, then the others alphabetically. Paid styles never appear.
+export function cardStyleOptions(manifest, groupKey, subjectId) {
+  const own = (manifest?.slots ?? []).some(
+    row => row.status === "ok" && row.group === groupKey && row.subjectId === subjectId
+  );
+  if (!own) {
+    return [];
+  }
+  const styles = bakedStyles(manifest, { groupKey, subjectId });
+  const ordered = [
+    ...styles.filter(style => style === ""),
+    ...styles.filter(style => style !== ""),
+  ];
+  return ordered.map(value => ({ value, label: styleDisplayName(value) }));
+}
+// --- cardStyleOptions end ---
+
+// --- resolveCardImage start ---
+// Style and image of one archive card. `selection` is the global selector (view.MIXED
+// or a style key); `override` is the style picked on this card, which wins while it
+// is one of the card's options. The image goes through resolveSlot, so the L2 tag
+// and the other fallbacks still work. `selected` is the style of the image shown.
+export function resolveCardImage({ days, groupKey, subjectId, selection, override }) {
+  const today = days[0];
+  const options = cardStyleOptions(today?.manifest, groupKey, subjectId);
+  const values = options.map(option => option.value);
+  let style;
+  if (typeof override === "string" && values.includes(override)) {
+    style = override;
+  } else if (selection === view.MIXED) {
+    style = pickMixedStyle(values, today?.date ?? utcToday(), subjectId);
+  } else {
+    style = selection;
+  }
+  if (view.isPaidOnlyStyle(style)) {
+    return { style, selected: style, options, locked: true, url: null, level: null, tag: null };
+  }
+  const result = resolveSlot({
+    days,
+    groupKey,
+    subjectId,
+    style,
+    siblings: view.siblingIds(groupKey),
+  });
+  let shown = style;
+  if (result.level === 2) {
+    shown = result.style === "classic" ? "" : result.style;
+  } else if (result.level === 4) {
+    shown = "";
+  }
+  return {
+    style,
+    selected: values.includes(shown) ? shown : style,
+    options,
+    locked: false,
+    url: result.url,
+    level: result.level,
+    tag: result.tag,
+  };
+}
+// --- resolveCardImage end ---

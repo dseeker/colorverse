@@ -554,6 +554,8 @@ function changeColoringStyle(rawStyle) {
 
   // Clear image URL cache since style affects all URLs
   imageUrlCache.clear();
+  // A global change replaces every per-card pick
+  cardStyleOverrides.clear();
 
   // Show toast notification about style change
   const styleName =
@@ -726,6 +728,7 @@ function readItemSnapshotFromHash() {
   return { title: t, description: d, categoryTitle: cat };
 }
 
+// --- reloadAllImages start ---
 function reloadAllImages() {
   // Find all images with data-src (lazy loaded images)
   const lazyImages = document.querySelectorAll("img[data-src]");
@@ -733,8 +736,21 @@ function reloadAllImages() {
     debug.log(`Found ${lazyImages.length} lazy images to reset`);
   }
   lazyImages.forEach(img => {
+    // Archive cards: the global style is every card's starting style again
+    if (img.dataset.archiveItem) {
+      const info = archiveCardInfo(img.dataset.archiveCategory, img.dataset.archiveItem);
+      const select = (img.closest("[data-archive-card]") ?? mainContent)?.querySelector(
+        "select[data-archive-style-select]"
+      );
+      if (info?.url) {
+        applyArchiveCardImage(img, info, false);
+        if (select) {
+          select.value = info.selected;
+        }
+      }
+    }
     // Get the original prompt from the image's dataset
-    const prompt = img.dataset.prompt;
+    const prompt = img.dataset.archiveItem ? null : img.dataset.prompt;
     if (prompt) {
       // Generate new URL with current style
       const newDataSrc = getImageUrl(prompt, {
@@ -822,6 +838,7 @@ function reloadAllImages() {
     debug.log(`Reloading ${lazyImages.length + loadedImages.length} images with new style`);
   }
 }
+// --- reloadAllImages end ---
 
 // --- Toast Notification System ---
 function showToast(message, type = "info", duration = 3000) {
@@ -1168,9 +1185,62 @@ function hideImagePreview() {
 
 // Global variables to manage hover delays
 let isPreviewVisible = false;
+// Pending hover timers and a generation counter so a route change can cancel them all
+const pendingPreviewTimers = new Set();
+let previewGeneration = 0;
+let lastTouchTime = 0;
+// After a route change the cursor may rest on a new card; a mouseenter at the same
+// position as the cursor had at the route change is not a real hover
+let lastPointer = null;
+let pointerAtCancel = null;
 
+// --- cancelImagePreview start ---
+function cancelImagePreview() {
+  previewGeneration++;
+  pendingPreviewTimers.forEach(timerId => clearTimeout(timerId));
+  pendingPreviewTimers.clear();
+  isPreviewVisible = false;
+  pointerAtCancel = lastPointer ? { ...lastPointer } : null;
+  hideImagePreview();
+}
+// --- cancelImagePreview end ---
+
+// --- hoverPreviewSupported start ---
+function hoverPreviewSupported() {
+  try {
+    return !!(window.matchMedia && window.matchMedia("(hover: hover)").matches);
+  } catch {
+    return false;
+  }
+}
+// --- hoverPreviewSupported end ---
+
+// Route changes and touches must never leave the overlay open
+window.addEventListener("hashchange", cancelImagePreview);
+window.addEventListener("popstate", cancelImagePreview);
+document.addEventListener(
+  "mousemove",
+  event => {
+    lastPointer = { x: event.clientX, y: event.clientY };
+  },
+  { passive: true }
+);
+document.addEventListener(
+  "touchstart",
+  () => {
+    lastTouchTime = Date.now();
+    cancelImagePreview();
+  },
+  { passive: true }
+);
+
+// --- setupImageHoverPreview start ---
 function setupImageHoverPreview(imageElement) {
   if (!imageElement || imageElement.hasAttribute("data-hover-setup")) {
+    return;
+  }
+  // Touch-only devices have no hover: never wire the preview there
+  if (!hoverPreviewSupported()) {
     return;
   }
 
@@ -1185,18 +1255,34 @@ function setupImageHoverPreview(imageElement) {
   let elementTimeout = null;
 
   // Add hover event listeners
-  imageElement.addEventListener("mouseenter", () => {
+  imageElement.addEventListener("mouseenter", event => {
+    // Emulated mouseenter after a tap must not start a preview
+    if (Date.now() - lastTouchTime < 1000) {
+      return;
+    }
+    // The page changed under a resting cursor: not a hover
+    if (
+      pointerAtCancel &&
+      event.clientX === pointerAtCancel.x &&
+      event.clientY === pointerAtCancel.y
+    ) {
+      return;
+    }
+    pointerAtCancel = null;
     isHovering = true;
 
     // Clear any existing timeout
     if (elementTimeout) {
       clearTimeout(elementTimeout);
+      pendingPreviewTimers.delete(elementTimeout);
     }
 
+    const generation = previewGeneration;
     // Set a delay before showing preview to avoid accidental triggers
     elementTimeout = setTimeout(() => {
-      // Only show if still hovering
-      if (isHovering) {
+      pendingPreviewTimers.delete(elementTimeout);
+      // Only show if still hovering and no route change happened meanwhile
+      if (isHovering && generation === previewGeneration) {
         // Get the current src in case it changed after initial setup
         const currentSrc = imageElement.getAttribute("data-src") || imageElement.src;
 
@@ -1225,6 +1311,7 @@ function setupImageHoverPreview(imageElement) {
         }
       }
     }, 500); // 500ms delay
+    pendingPreviewTimers.add(elementTimeout);
   });
 
   imageElement.addEventListener("mouseleave", () => {
@@ -1260,6 +1347,7 @@ function setupImageHoverPreview(imageElement) {
     });
   }
 }
+// --- setupImageHoverPreview end ---
 
 // --- Lazy Loading Setup ---
 function setupLazyLoading() {
@@ -1462,7 +1550,7 @@ let archiveDays = null;
 // --- loadArchiveSource start ---
 async function loadArchiveSource() {
   try {
-    archiveMod = await import("./services/dailySet.js?v=2");
+    archiveMod = await import("./services/dailySet.js?v=3");
   } catch (err) {
     console.warn("[archive] module not loaded, using the Worker image path:", err);
     return;
@@ -1555,6 +1643,151 @@ function archiveImageUrl(identity, style) {
   });
 }
 // --- archiveImageUrl end ---
+
+// --- Archive items and per-card style ---
+// Per-card style picks, "<categoryKey>/<itemKey>" -> style key. A pick overrides the
+// global selector until the global selector changes (see changeColoringStyle).
+const cardStyleOverrides = new Map();
+
+// --- archiveLive start ---
+function archiveLive() {
+  return !!(archiveMod && archiveDays);
+}
+// --- archiveLive end ---
+
+// --- archiveCategory start ---
+// Archive mode: the category's items are the baked subjects of its group, keyed by
+// subjectId and titled from it. Returns null for a category that has no group or no
+// baked subject (hidden). Name and description stay those of the catalog.
+function archiveCategory(categoryKey, category) {
+  if (!archiveLive() || !category) {
+    return category;
+  }
+  const rows = archiveMod.archiveCategoryItems(archiveDays[0].manifest, categoryKey);
+  if (rows.length === 0) {
+    return null;
+  }
+  const items = {};
+  for (const row of rows) {
+    items[row.subjectId] = {
+      title: row.title,
+      description: `${row.title} coloring page`,
+      archive: { groupKey: row.groupKey, subjectId: row.subjectId },
+    };
+  }
+  return { ...category, items, archive: true };
+}
+// --- archiveCategory end ---
+
+// --- archiveSiteData start ---
+// The site data as the home and category lists show it: archive categories only.
+function archiveSiteData(data) {
+  if (!archiveLive() || !data?.categories) {
+    return data;
+  }
+  const categories = {};
+  for (const [key, category] of Object.entries(data.categories)) {
+    const view = archiveCategory(key, category);
+    if (view) {
+      categories[key] = view;
+    }
+  }
+  return { ...data, categories };
+}
+// --- archiveSiteData end ---
+
+// --- archiveCardInfo start ---
+// Style, options and image URL of one archive card (null when the archive is down).
+function archiveCardInfo(categoryKey, itemKey) {
+  const groupKey = archiveLive() ? archiveMod.CATEGORY_GROUPS[categoryKey] : null;
+  if (!groupKey) {
+    return null;
+  }
+  return archiveMod.resolveCardImage({
+    days: archiveDays,
+    groupKey,
+    subjectId: itemKey,
+    selection: currentColoringStyle,
+    override: cardStyleOverrides.get(`${categoryKey}/${itemKey}`),
+  });
+}
+// --- archiveCardInfo end ---
+
+// --- archiveStyleSelectHtml start ---
+// The small style select under a card or item title. 44 px tall, never wider than its card.
+function archiveStyleSelectHtml(categoryKey, itemKey, info, title) {
+  const options = info.options
+    .map(
+      option =>
+        `<option value="${escapeHtml(option.value)}"${option.value === info.selected ? " selected" : ""}>${escapeHtml(option.label)}</option>`
+    )
+    .join("");
+  return `<select data-archive-style-select data-category="${escapeHtml(categoryKey)}" data-item="${escapeHtml(itemKey)}"
+                  aria-label="Style for ${escapeHtml(title)}"
+                  class="card-style-select mt-2 block w-full max-w-full text-sm rounded border border-gray-300 bg-white text-gray-800 px-2"
+                  style="min-height:44px;width:100%;max-width:100%;box-sizing:border-box">${options}</select>`;
+}
+// --- archiveStyleSelectHtml end ---
+
+// --- applyArchiveCardImage start ---
+// Point one image at the card's current style. `direct` loads it now (a per-card
+// pick); otherwise only data-src changes and the lazy loader fetches it.
+function applyArchiveCardImage(img, info, direct) {
+  if (!img || !info?.url) {
+    return;
+  }
+  img.setAttribute("data-src", info.url);
+  img.title = info.tag || "";
+  if (!direct) {
+    return;
+  }
+  if (window.imageLoadQueue) {
+    window.imageLoadQueue.queue = window.imageLoadQueue.queue.filter(
+      entry => entry.imageElement !== img
+    );
+  }
+  img.classList.remove("error");
+  img.src = info.url;
+  const indicator = img.parentNode?.querySelector(".image-loading-indicator");
+  if (indicator) {
+    indicator.style.display = "none";
+  }
+}
+// --- applyArchiveCardImage end ---
+
+// --- onArchiveCardStyleChange start ---
+// A card's select changed: remember the pick and swap only that card's image.
+function onArchiveCardStyleChange(select) {
+  const { category, item } = select.dataset;
+  cardStyleOverrides.set(`${category}/${item}`, select.value);
+  const info = archiveCardInfo(category, item);
+  if (!info) {
+    return;
+  }
+  select.value = info.selected;
+  const card = select.closest("[data-archive-card]");
+  const img = card ? card.querySelector("img") : document.getElementById("coloring-image");
+  applyArchiveCardImage(img, info, true);
+  if (!card && info.url) {
+    const download = document.querySelector(".actions-panel a[download]");
+    if (download) {
+      download.setAttribute("href", info.url);
+    }
+  }
+}
+// --- onArchiveCardStyleChange end ---
+
+// --- setupArchiveCardSelects start ---
+// One delegated change listener. The select sits next to the card link, not inside
+// it, so it needs no special handling to avoid following the link.
+function setupArchiveCardSelects() {
+  document.addEventListener("change", event => {
+    if (event.target?.matches?.("select[data-archive-style-select]")) {
+      onArchiveCardStyleChange(event.target);
+    }
+  });
+}
+// --- setupArchiveCardSelects end ---
 
 // --- API Functions ---
 // --- getImageUrl start ---
@@ -2108,7 +2341,7 @@ function renderHomepage(data) {
                         ${window.t("homepage.get_today_page") || "Get Today's Page"} <i class="fas fa-download ml-2"></i>
                     </a>
                 </div>
-                <div class="md:w-2/3 bg-white p-3 rounded-lg shadow-lg">
+                <div class="md:w-2/3 bg-white dark:bg-gray-800 p-3 rounded-lg shadow-lg">
                     <!-- Dynamic daily pick would be generated here -->
                     ${renderDailyPick(data)}
                 </div>
@@ -2374,6 +2607,31 @@ function renderAllCategoriesPage(data) {
   return html;
 }
 
+// --- archiveDailyPickHref start ---
+// Archive mode: the item page of the first ok subject of the newest baked day, or null.
+function archiveDailyPickHref() {
+  if (!archiveLive()) {
+    return null;
+  }
+  const slot = (archiveDays[0]?.manifest?.slots ?? []).find(
+    row => row.status === "ok" && row.group && row.subjectId
+  );
+  if (!slot) {
+    return null;
+  }
+  const categoryKey = Object.keys(archiveMod.CATEGORY_GROUPS).find(
+    key =>
+      archiveMod.CATEGORY_GROUPS[key] === slot.group &&
+      (key === "seasonal" ? !!siteData?.seasonal_gallery : !!siteData?.categories?.[key])
+  );
+  if (!categoryKey) {
+    return null;
+  }
+  return buildItemHash(currentColoringStyle, categoryKey, slot.subjectId);
+}
+// --- archiveDailyPickHref end ---
+
+// --- renderDailyPick start ---
 // Generate a daily special pick
 function renderDailyPick(data) {
   // Use the daily pick from the data if available
@@ -2396,6 +2654,7 @@ function renderDailyPick(data) {
   const escPickTitle = escapeHtml(pickItem.title);
   const escPickDesc = escapeHtml(pickItem.description);
   const escDailyTitle = escapeHtml(dailyPick.title || "Today's Pick");
+  const pickHref = escapeHtml(archiveDailyPickHref() || `#category/${categoryKey}`);
   return `
         <div class="flex flex-col md:flex-row">
             <div class="md:w-2/3 relative">
@@ -2412,19 +2671,20 @@ function renderDailyPick(data) {
             </div>
             <div class="md:w-1/3 p-4 flex flex-col justify-between">
                 <div>
-                    <span class="text-xs font-medium text-primary-600 bg-primary-100 px-2 py-1 rounded-full">
+                    <span class="text-xs font-medium text-primary-600 bg-primary-100 dark:bg-gray-700 dark:text-primary-200 px-2 py-1 rounded-full">
                         ${escDailyTitle}
                     </span>
-                    <h3 class="text-xl font-bold mt-2">${escPickTitle}</h3>
-                    <p class="text-sm text-gray-600 mt-2">${escPickDesc}</p>
+                    <h3 class="text-xl font-bold mt-2 text-gray-900 dark:text-gray-100">${escPickTitle}</h3>
+                    <p class="text-sm text-gray-600 dark:text-gray-300 mt-2">${escPickDesc}</p>
                 </div>
-                <a href="#category/${categoryKey}" class="mt-4 bg-primary-600 hover:bg-primary-700 text-white py-2 px-4 rounded-lg font-medium text-center">
+                <a href="${pickHref}" class="mt-4 bg-primary-700 hover:bg-primary-800 text-white py-2 px-4 rounded-lg font-medium text-center">
                     ${window.t("category.view_download") || "View & Download"}
                 </a>
             </div>
         </div>
     `;
 }
+// --- renderDailyPick end ---
 
 // Render the full Today's Special Pick page
 function renderDailyPickPage(dailyPickData) {
@@ -2542,6 +2802,7 @@ function renderDailyPickPage(dailyPickData) {
 }
 
 // Render seasonal gallery section
+// --- renderSeasonalGallery start ---
 function renderSeasonalGallery(data) {
   // Get current season for dynamic display
   const currentSeason = getCurrentSeason();
@@ -2598,7 +2859,7 @@ function renderSeasonalGallery(data) {
                          class="w-full aspect-square object-contain group-hover:opacity-80 transition-opacity relative z-10">
                 </div>
                 <div class="p-2">
-                    <h3 class="text-xs font-medium truncate">${escItemTitle}</h3>
+                    <h3 class="text-xs font-medium line-clamp-2">${escItemTitle}</h3>
                 </div>
             </a>
         `;
@@ -2610,7 +2871,16 @@ function renderSeasonalGallery(data) {
 
   return html;
 }
+// --- renderSeasonalGallery end ---
 
+// --- chipLabel start ---
+// Chip text breaks at spaces only: "&" stays glued to the word after it.
+function chipLabel(escapedText) {
+  return String(escapedText).replace(/ &amp; /g, " &amp;&nbsp;");
+}
+// --- chipLabel end ---
+
+// --- renderRecentAdditions start ---
 // Generate recent additions carousel
 function renderRecentAdditions(data) {
   // For demo, we'll select 12 random items from across categories (increased from 8)
@@ -2654,8 +2924,8 @@ function renderRecentAdditions(data) {
                          class="w-full aspect-square object-contain relative z-10">
                 </div>
                 <div class="p-3">
-                    <span class="text-xs font-medium text-primary-600 bg-primary-100 px-2 py-0.5 rounded-full">${escCatTitle}</span>
-                    <h3 class="text-sm font-medium mt-1 truncate">${escItemTitle}</h3>
+                    <span class="cv-chip inline-block max-w-full text-xs font-medium text-primary-600 bg-primary-100 px-2 py-0.5 rounded-full">${chipLabel(escCatTitle)}</span>
+                    <h3 class="text-sm font-medium mt-1 line-clamp-2">${escItemTitle}</h3>
                 </div>
             </a>
         `;
@@ -2669,7 +2939,9 @@ function renderRecentAdditions(data) {
 
   return html;
 }
+// --- renderRecentAdditions end ---
 
+// --- renderCategory start ---
 function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "popular") {
   if (!categoryData) {
     return (
@@ -2681,7 +2953,11 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
 
   const categoryIcon = getCategoryIcon(categoryKey);
   const itemsPerPage = 20; // Show 20 items per page
-  const totalPages = 8; // Fixed 8 pages as requested
+  const archiveItemCount = Object.keys(categoryData?.items || {}).length;
+  // Archive mode lists the baked subjects only; otherwise a fixed 8 pages as requested
+  const totalPages = categoryData?.archive
+    ? Math.max(1, Math.ceil(archiveItemCount / itemsPerPage))
+    : 8;
 
   const escCatTitle = escapeHtml(categoryData.title);
   const escCatDesc = escapeHtml(categoryData.description || "");
@@ -2726,7 +3002,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                 <button onclick="sortCategory('${categoryKey}', 'az')" class="${sortBy === "az" ? "bg-primary-100 text-primary-800 dark:bg-primary-800 dark:text-primary-100" : "text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"} px-3 py-1 rounded-md text-sm transition-colors">${window.t("category.sort_az")}</button>
             </div>
             <div class="ml-auto">
-                <span class="text-gray-600 dark:text-gray-400 text-sm">${totalPages * itemsPerPage} items across ${totalPages} pages</span>
+                <span class="text-gray-600 dark:text-gray-400 text-sm">${categoryData.archive ? archiveItemCount : totalPages * itemsPerPage} items across ${totalPages} ${totalPages === 1 ? "page" : "pages"}</span>
             </div>
         </div>
         
@@ -2744,14 +3020,24 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
   );
 
   itemsForPage.forEach(({ itemKey, item }) => {
-    const thumbnailUrl = getImageUrl(item.description, {
-      itemKey: itemKey,
-      seed: getDeterministicSeed(categoryKey, itemKey), // ✅ Deterministic across pagination
-    });
+    // Archive items: the image and the style select come from the same baked subject
+    const archiveCard = item.archive ? archiveCardInfo(categoryKey, itemKey) : null;
+    const thumbnailUrl =
+      archiveCard?.url ??
+      getImageUrl(item.description, {
+        itemKey: itemKey,
+        seed: getDeterministicSeed(categoryKey, itemKey), // ✅ Deterministic across pagination
+      });
     const escItemTitle = escapeHtml(item.title || "Untitled");
     const escItemDesc = escapeHtml(item.description);
-    html += `
-            <a href="#item/${currentColoringStyle || "classic"}/${categoryKey}/${itemKey}" class="category-card block bg-white dark:bg-gray-800 rounded-lg shadow-md overflow-hidden hover:shadow-lg transition-all duration-300 transform hover:-translate-y-1 group">
+    const cardChrome =
+      "bg-white dark:bg-gray-800 rounded-lg shadow-md overflow-hidden hover:shadow-lg transition-all duration-300 transform hover:-translate-y-1";
+    const archiveSelect = archiveCard
+      ? `<div class="px-3 pb-3">${archiveStyleSelectHtml(categoryKey, itemKey, archiveCard, item.title || "Untitled")}</div>`
+      : "";
+    // Archive cards: the link and the select are siblings inside the card box
+    html += `${archiveCard ? `<div class="archive-card ${cardChrome}" data-archive-card>` : ""}
+            <a href="#item/${currentColoringStyle || "classic"}/${categoryKey}/${itemKey}" class="category-card block ${archiveCard ? "" : cardChrome} group">
                 <div class="relative aspect-square bg-gray-100 dark:bg-gray-700 overflow-hidden">
                     <div class="image-loading-indicator absolute inset-0 flex items-center justify-center z-0">
                         <div class="spinner"></div>
@@ -2759,6 +3045,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                     <img src="${PLACEHOLDER_IMAGE}" data-src="${thumbnailUrl}"
                          data-prompt="${escItemDesc}"
                          data-seed="${getDeterministicSeed(categoryKey, itemKey)}"
+                         ${archiveCard ? `data-archive-category="${escapeHtml(categoryKey)}" data-archive-item="${escapeHtml(itemKey)}" title="${escapeHtml(archiveCard.tag || "")}"` : ""}
                          alt="${escItemTitle}"
                          class="w-full aspect-square object-contain group-hover:opacity-80 transition-opacity relative z-10">
                     <div class="absolute inset-0 bg-primary-600 bg-opacity-0 group-hover:bg-opacity-20 transition-all duration-300 flex items-center justify-center z-20 pointer-events-none">
@@ -2767,10 +3054,12 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                         </div>
                     </div>
                 </div>
-                <div class="p-3">
-                    <h2 class="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">${escItemTitle}</h2>
+                <div class="${archiveCard ? "px-3 pt-3" : "p-3"}">
+                    <h2 class="text-sm font-medium text-gray-800 dark:text-gray-200 line-clamp-2">${escItemTitle}</h2>
                 </div>
             </a>
+            ${archiveSelect}
+            ${archiveCard ? "</div>" : ""}
         `;
   });
 
@@ -2814,8 +3103,10 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
 
   return html;
 }
+// --- renderCategory end ---
 
 // Generate unique items for each page of a category
+// --- generateCategoryPageItems start ---
 function generateCategoryPageItems(
   categoryData,
   categoryKey,
@@ -2842,7 +3133,8 @@ function generateCategoryPageItems(
   }));
 
   // If we don't have enough items for this page, generate some based on existing items
-  if (pageItems.length < itemsPerPage && page <= 8) {
+  // Archive mode lists only the baked subjects: nothing is padded in
+  if (pageItems.length < itemsPerPage && page <= 8 && !categoryData.archive) {
     const existingCount = pageItems.length;
     const neededCount = itemsPerPage - existingCount;
 
@@ -2898,6 +3190,7 @@ function generateCategoryPageItems(
 
   return pageItems;
 }
+// --- generateCategoryPageItems end ---
 
 // Global functions for pagination and sorting
 window.goToPage = function (categoryKey, page, sortBy = "popular") {
@@ -2942,6 +3235,7 @@ function getCurrentSortFromHash() {
   return urlParams.get("sort") || "popular";
 }
 
+// --- renderItem start ---
 function renderItem(itemData, categoryKey, itemKey) {
   if (!itemData) {
     return (
@@ -2951,8 +3245,10 @@ function renderItem(itemData, categoryKey, itemKey) {
     );
   }
 
-  const category = siteData.categories[categoryKey] ||
+  const baseCategory = siteData.categories[categoryKey] ||
     siteData.seasonal_gallery || { title: categoryKey.replace(/_/g, " "), items: {} };
+  // Archive item: previous/next and the breadcrumb follow the baked subjects
+  const category = (itemData.archive && archiveCategory(categoryKey, baseCategory)) || baseCategory;
 
   // Stamp the item's title + description into the URL hash so the Share
   // button (which reads window.location.href) carries a self-contained
@@ -3009,6 +3305,12 @@ function renderItem(itemData, categoryKey, itemKey) {
     }
   }
 
+  // Archive item: the image and the style select come from the same card logic
+  const archiveCard = itemData.archive ? archiveCardInfo(categoryKey, itemKey) : null;
+  if (archiveCard?.url) {
+    imageUrl = archiveCard.url;
+  }
+
   // Simple next/prev logic
   const itemKeys = Object.keys(category.items);
   const currentIndex = itemKeys.indexOf(itemKey);
@@ -3029,7 +3331,9 @@ function renderItem(itemData, categoryKey, itemKey) {
       .substring(0, 80)
   );
 
+  // .item-page lets the phone CSS move the title above the image (index.html, max-width 640px)
   const html = `
+        <div class="item-page">
         <nav aria-label="breadcrumb" class="mb-6 mt-2 text-sm py-2" style="color: var(--text-color);">
           <a href="#" class="hover:underline hover:text-primary-600">Home</a> &raquo;
           <a href="#category/${categoryKey}" class="hover:underline hover:text-primary-600 mx-1">${escCatTitle}</a> &raquo;
@@ -3048,6 +3352,7 @@ function renderItem(itemData, categoryKey, itemKey) {
                      data-width="${generationParams.width}"
                      data-height="${generationParams.height}"
                      data-seed="${generationParams.seed}"
+                     ${archiveCard ? `data-archive-category="${escapeHtml(categoryKey)}" data-archive-item="${escapeHtml(itemKey)}" title="${escapeHtml(archiveCard.tag || "")}"` : ""}
                      alt="Coloring page: ${escTitle}"
                      class="max-w-full max-h-[70vh] object-contain rounded shadow relative z-10">
             </div>
@@ -3081,7 +3386,7 @@ function renderItem(itemData, categoryKey, itemKey) {
                 <button id="favorite-toggle-${categoryKey}-${itemKey}"
                         onclick="window.toggleFavoriteFromItem('${escapeJsAttr(categoryKey)}', '${escapeJsAttr(itemKey)}', this)"
                         aria-pressed="${window.FavoritesManager && window.FavoritesManager.isFavorite(categoryKey, itemKey) ? "true" : "false"}"
-                        aria-label="${window.FavoritesManager && window.FavoritesManager.isFavorite(categoryKey, itemKey) ? "Remove ${escTitle} from favorites" : "Add ${escTitle} to favorites"}"
+                        aria-label="${window.FavoritesManager && window.FavoritesManager.isFavorite(categoryKey, itemKey) ? `Remove ${escTitle} from favorites` : `Add ${escTitle} to favorites`}"
                         class="favorite-toggle-btn w-full font-bold py-2 px-4 rounded transition duration-300 ${window.FavoritesManager && window.FavoritesManager.isFavorite(categoryKey, itemKey) ? "bg-pink-500 hover:bg-pink-600 text-white" : "bg-gray-200 hover:bg-gray-300 text-gray-800"}">
                     <i class="fas fa-heart mr-2" aria-hidden="true"></i><span class="fav-label">${window.FavoritesManager && window.FavoritesManager.isFavorite(categoryKey, itemKey) ? window.t("item.remove_from_favorites") || "Remove from Favorites" : window.t("item.add_to_favorites") || "Add to Favorites"}</span>
                 </button>
@@ -3104,6 +3409,7 @@ function renderItem(itemData, categoryKey, itemKey) {
         </div>
 
         <h1 class="text-3xl font-bold mt-6 mb-2" style="color: var(--text-color);">${escTitle}</h1>
+        ${archiveCard ? `<div class="mb-4 max-w-xs">${archiveStyleSelectHtml(categoryKey, itemKey, archiveCard, itemData.title)}</div>` : ""}
         <p class="mb-6" style="color: var(--text-color);">${escDesc}</p>
 
         <!-- Placeholder for Ads -->
@@ -3132,13 +3438,16 @@ function renderItem(itemData, categoryKey, itemKey) {
               })()
             : ""
         }
+        </div>
     `;
   return html;
 }
+// --- renderItem end ---
 
 // --- Helper Functions ---
 
 // Generate related items from the same category
+// --- renderRelatedItems start ---
 function renderRelatedItems(category, categoryKey, currentItemKey) {
   const allItems = Object.entries(category.items)
     .filter(([key]) => key !== currentItemKey)
@@ -3165,7 +3474,7 @@ function renderRelatedItems(category, categoryKey, currentItemKey) {
                          class="w-full aspect-square object-contain relative z-10">
                 </div>
                 <div class="p-3">
-                    <h4 class="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">${escapeHtml(item.title)}</h4>
+                    <h4 class="text-sm font-medium text-gray-800 dark:text-gray-200 line-clamp-2">${escapeHtml(item.title)}</h4>
                 </div>
             </a>
         `;
@@ -3173,6 +3482,7 @@ function renderRelatedItems(category, categoryKey, currentItemKey) {
 
   return html;
 }
+// --- renderRelatedItems end ---
 
 // Handle image load errors globally
 function setupGlobalImageErrorHandling() {
@@ -4094,6 +4404,7 @@ function updateSEO({ type, categoryKey, category, item, itemKey, title, descript
 // Render the #search route. Result cards follow the same pattern as
 // renderCategory: placeholder + data-src lazy loading, deterministic seed,
 // and escapeHtml on all AI-generated text.
+// --- renderSearchPage start ---
 function renderSearchPage(query) {
   const trimmed = (query || "").trim();
 
@@ -4207,8 +4518,8 @@ function renderSearchPage(query) {
                          class="w-full aspect-square object-contain group-hover:opacity-80 transition-opacity relative z-10">
                 </div>
                 <div class="p-3">
-                    <span class="text-xs font-medium text-primary-600 bg-primary-100 px-2 py-0.5 rounded-full">${escCatTitle}</span>
-                    <h3 class="text-sm font-medium text-gray-800 dark:text-gray-200 mt-1 truncate">${escItemTitle}</h3>
+                    <span class="cv-chip inline-block max-w-full text-xs font-medium text-primary-600 bg-primary-100 px-2 py-0.5 rounded-full">${chipLabel(escCatTitle)}</span>
+                    <h3 class="text-sm font-medium text-gray-800 dark:text-gray-200 mt-1 line-clamp-2">${escItemTitle}</h3>
                 </div>
             </a>
         `;
@@ -4226,6 +4537,7 @@ function renderSearchPage(query) {
 
   return html;
 }
+// --- renderSearchPage end ---
 
 // --- Routing and Initialization ---
 
@@ -4263,6 +4575,7 @@ function renderSkeletonGrid(hash) {
 
 // --- handleRouteChange start ---
 function handleRouteChange() {
+  cancelImagePreview();
   showLoading(true);
   const hash = window.location.hash || "#";
   if (window.SearchManager) {
@@ -4302,7 +4615,7 @@ function handleRouteChange() {
         window.analytics.trackPageView(hash);
       }
       if (hash === "#" || hash === "#/") {
-        mainContent.innerHTML = renderHomepage(siteData);
+        mainContent.innerHTML = renderHomepage(archiveSiteData(siteData));
         mainContent.classList.remove("hidden");
         updateSEO({ type: "home" });
         // Attach the newsletter submit listener synchronously — the render
@@ -4326,7 +4639,7 @@ function handleRouteChange() {
             items: siteData.seasonal_gallery.items,
           };
           mainContent.innerHTML = renderCategory(
-            seasonalCategory,
+            archiveCategory(categoryKey, seasonalCategory) ?? seasonalCategory,
             categoryKey,
             currentPage,
             sortBy
@@ -4372,6 +4685,7 @@ function handleRouteChange() {
           ) {
             currentColoringStyle = styleKey;
             imageUrlCache.clear();
+            cardStyleOverrides.clear();
             const styleName = COLORING_STYLES[styleKey]?.name || "Mixed";
             showToast(`Applied shared style: ${styleName}`, "info", 2000);
             const styleSelector = document.getElementById("style-selector");
@@ -4383,8 +4697,21 @@ function handleRouteChange() {
           let itemData = null;
           let categoryData = null;
 
+          // Archive mode: an item key that is a baked subject of the category is an archive item
+          const archiveBase = archiveLive()
+            ? archiveCategory(
+                categoryKey,
+                siteData?.categories?.[categoryKey] ||
+                  (categoryKey === "seasonal" ? siteData?.seasonal_gallery : null)
+              )
+            : null;
+          const archiveItem = archiveBase?.items?.[itemKey] ?? null;
+
           // Check if it's a seasonal item
-          if (categoryKey === "seasonal" && siteData?.seasonal_gallery?.items?.[itemKey]) {
+          if (archiveItem) {
+            itemData = archiveItem;
+            categoryData = archiveBase;
+          } else if (categoryKey === "seasonal" && siteData?.seasonal_gallery?.items?.[itemKey]) {
             itemData = siteData.seasonal_gallery.items[itemKey];
             categoryData = {
               title: siteData.seasonal_gallery.title,
@@ -4400,7 +4727,7 @@ function handleRouteChange() {
           // This keeps shared links working across catalog regenerations:
           // if the item was deleted or its description changed, the
           // snapshot's title + description still drive the image.
-          const snapshot = readItemSnapshotFromHash();
+          const snapshot = archiveItem ? null : readItemSnapshotFromHash();
           if (snapshot) {
             if (!itemData) {
               // Item no longer in the catalog — reconstruct from snapshot
@@ -4622,7 +4949,7 @@ function handleRouteChange() {
         });
       } else if (hash === "#all-categories") {
         // Show all categories page
-        mainContent.innerHTML = renderAllCategoriesPage(siteData);
+        mainContent.innerHTML = renderAllCategoriesPage(archiveSiteData(siteData));
         mainContent.classList.remove("hidden");
         updateSEO({ type: "collection" });
       } else if (hash === "#favorites") {
@@ -5523,6 +5850,7 @@ function getCategoryInfo(categoryKey) {
 
 // --- Multi-provider AI configuration loaded from src/modules/aiProviders.js ---
 
+// --- renderCategoryWithProgressiveLoading start ---
 async function renderCategoryWithProgressiveLoading(
   categoryKey,
   currentPage = 1,
@@ -5556,8 +5884,21 @@ async function renderCategoryWithProgressiveLoading(
             </div>
         `;
 
-    // Ensure category is loaded
-    const categoryData = await ensureCategoryLoaded(categoryKey);
+    // Ensure category is loaded. Archive mode: a category with no bake group is hidden
+    // (not loaded, not rendered); the others list their baked subjects.
+    const hiddenByArchive = archiveLive() && !archiveMod.hasArchiveGroup(categoryKey);
+    let categoryData = hiddenByArchive ? null : await ensureCategoryLoaded(categoryKey);
+    let archiveHidden = hiddenByArchive;
+    if (categoryData && archiveLive()) {
+      categoryData = archiveCategory(categoryKey, categoryData);
+      archiveHidden = !categoryData;
+    }
+
+    if (archiveHidden) {
+      // Archive mode: a hidden category is not an error, send the visitor home
+      window.location.replace("#");
+      return;
+    }
 
     if (!categoryData) {
       const t = window.t ? window.t.bind(window) : k => k;
@@ -5595,6 +5936,7 @@ async function renderCategoryWithProgressiveLoading(
     showLoading(false);
   }
 }
+// --- renderCategoryWithProgressiveLoading end ---
 
 // Public function to ensure a category is loaded
 async function ensureCategoryLoaded(categoryKey) {
@@ -6447,6 +6789,26 @@ document.addEventListener("submit", function (event) {
   }
 });
 
+// --- syncHeaderOffset start ---
+// The header is fixed and its height varies with the viewport (wrapping controls), so
+// the page offset follows its measured height through the --header-h variable.
+function syncHeaderOffset() {
+  const header = document.querySelector("header");
+  if (!header) {
+    return;
+  }
+  const apply = () => {
+    document.documentElement.style.setProperty("--header-h", `${header.offsetHeight}px`);
+  };
+  apply();
+  window.addEventListener("resize", apply);
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(apply).observe(header);
+  }
+}
+// --- syncHeaderOffset end ---
+syncHeaderOffset();
+
 // --- Global Event Listeners ---
 window.addEventListener("hashchange", handleRouteChange);
 
@@ -6583,6 +6945,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // Initialize style selector
     initStyleSelector();
+    setupArchiveCardSelects();
 
     // Set up global error handling for images
     setupGlobalImageErrorHandling();
