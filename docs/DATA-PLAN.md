@@ -23,6 +23,21 @@ Decided by the owner's instruction "make all the decisions and plan".
 8. **Validation.** One validator (`src/shared/schema.js`) checks catalog and manifest
    shapes and is used by the browser loaders and by `scripts/bake-pull.js`.
 
+## Owner rule (2026-12-11): everything comes from the generated daily JSON
+
+- The day's `catalog.json` is the only source of categories, titles, descriptions,
+  keywords, icons, featured flags and item names. Nothing about categories is written
+  in code (no category list, no icon map, no sample text, no fallback category block).
+- `src/shared/bake-config.js` holds generation inputs only: group keys, subjects and
+  prompts. The generation groups are the 12 bake groups plus seasonal.
+- The bake's text step writes a `categories` array into the day's catalog: one entry
+  per group (key, group, title, description, keywords, icon, order, featured). `icon`
+  is a Font Awesome class validated by schema.js; `featured` is true for the first six
+  categories in order.
+- The browser builds its site data from the loaded day's catalog. The old LLM site
+  catalog (Worker `/data`) is no longer read for categories.
+- When no valid day exists, the page shows an empty state. There is no code fallback.
+
 ## Phases
 
 - **Phase 1 (now):** decisions 2, 3, 4, 5 and 8. Tests for each.
