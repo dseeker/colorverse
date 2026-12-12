@@ -142,6 +142,11 @@ describe("current.json rolling index", () => {
     expect(current.latestDate).toBe("2026-12-12");
   });
 
+  it("does not move latestDate for a published day that adds no image", () => {
+    const withEmpty = [...days, fakeDay("2026-12-13", [])];
+    expect(buildCurrent(withEmpty).latestDate).toBe("2026-12-12");
+  });
+
   it("ignores absent rows, so a failed newer day never hides an older image", () => {
     const current = buildCurrent(days);
     expect(current.images["animals_pets/cat__classic"].date).toBe("2026-12-11");
