@@ -51,7 +51,7 @@ export function countStatuses(rows) {
 
 // --- buildManifest start ---
 export function buildManifest(state, day) {
-  const slots = orderSlots(planRollingDay(day)).map(slot => {
+  const planned = orderSlots(planRollingDay(day)).map(slot => {
     const key = slotKey(slot);
     const row = state.slots?.[key];
     const ok = row?.status === "ok";
@@ -67,6 +67,27 @@ export function buildManifest(state, day) {
       reason: ok ? null : (row?.reason ?? "unsettled"),
     };
   });
+  // Images baked under an earlier plan are still held in the state: keep them as
+  // ok rows so a re-pull of the day does not drop them.
+  const plannedKeys = new Set(planned.map(row => row.key));
+  const carried = Object.entries(state.slots ?? {})
+    .filter(([key, row]) => row?.status === "ok" && !plannedKeys.has(key))
+    .map(([key]) => {
+      const [group, rest] = [key.slice(0, key.indexOf("/")), key.slice(key.indexOf("/") + 1)];
+      const [subjectId, style] = rest.split("__");
+      return {
+        key,
+        group,
+        subjectId,
+        style: style ?? "classic",
+        tier: 0,
+        status: "ok",
+        file: `${key}.webp`,
+        attempts: state.slots[key]?.attempts ?? 0,
+        reason: null,
+      };
+    });
+  const slots = [...planned, ...carried];
   return {
     schemaVersion: SCHEMA_VERSION,
     date: day,

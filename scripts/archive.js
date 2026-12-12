@@ -168,14 +168,8 @@ export function buildCurrent(days, previous = null) {
   for (const [group, subjects] of Object.entries(previous?.text ?? {})) {
     text[group] = { ...subjects };
   }
-  let latestDate = previous?.latestDate ?? null;
   const ordered = [...days].sort((a, b) => a.date.localeCompare(b.date));
   for (const day of ordered) {
-    // latestDate is the newest day that adds an image; an empty day never moves it.
-    const addsImage = (day.manifest?.slots ?? []).some(row => row.status === "ok" && row.file);
-    if (addsImage) {
-      latestDate = !latestDate || day.date > latestDate ? day.date : latestDate;
-    }
     for (const row of day.manifest?.slots ?? []) {
       if (row.status !== "ok" || !row.file) {
         continue;
@@ -213,6 +207,11 @@ export function buildCurrent(days, previous = null) {
   }
   const sortKeys = obj =>
     Object.fromEntries(Object.entries(obj).sort(([a], [b]) => a.localeCompare(b)));
+  // The newest day that holds an image, from the images themselves.
+  const latestDate = Object.values(images).reduce(
+    (latest, image) => (!latest || image.date > latest ? image.date : latest),
+    null
+  );
   return {
     version: CURRENT_VERSION,
     latestDate,
