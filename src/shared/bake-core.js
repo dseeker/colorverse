@@ -12,6 +12,8 @@ import {
   TEXT_VOICES,
   TEXT_TITLE_PATTERNS,
   fnv1a,
+  TEXT_CALL_NEURONS,
+  textGroupForDay,
 } from "./bake-config.js";
 import { CATEGORY_ICON_RE, DEFAULT_CATEGORY_ICON } from "./schema.js";
 
@@ -19,7 +21,8 @@ const ALL_GROUPS = [...GROUPS, SEASONAL_GROUP];
 
 /**
  * Neuron ledger for the day. Every call is charged before it is made; a call is
- * refused when it would cross the usable line (9,500 by default).
+ * refused when it would cross the usable line (9,500 by default). A call that
+ * fails with a quota or capacity error is refunded with `refund`.
  */
 // --- createBudget start ---
 export function createBudget({
@@ -45,6 +48,12 @@ export function createBudget({
       return spent;
     },
     // --- spend end ---
+    // --- refund start ---
+    refund(neurons) {
+      spent = Math.max(0, spent - neurons);
+      return spent;
+    },
+    // --- refund end ---
   };
 }
 // --- createBudget end ---
@@ -367,11 +376,15 @@ export function parseCatalogBatch(raw, expectedSubjectIds, expectedGroupKeys = [
 // --- parseCatalogBatch end ---
 
 /**
- * Split the 13 groups into 4 text batches of up to 3 groups (seasonal rides in
- * the last batch), matching section 7.
+ * Text batches. With a day: ONE batch holding the day's group (textGroupForDay),
+ * so the bake makes one text call a day. Without a day: the legacy split of the
+ * 13 groups into 4 batches (seasonal rides in the last one), used by local tools.
  */
 // --- textBatches start ---
-export function textBatches() {
+export function textBatches(day) {
+  if (day) {
+    return [[textGroupForDay(day)]];
+  }
   const batches = [];
   for (let i = 0; i < GROUPS.length; i += 3) {
     batches.push(GROUPS.slice(i, i + 3));
@@ -383,10 +396,10 @@ export function textBatches() {
 
 /**
  * Text cost ceiling check: a batch may run only if the day's text total stays
- * under the cap (section 7: 86 neurons per call, 400 total).
+ * under the cap (72 neurons per call, two calls a day).
  */
 // --- canSpendText start ---
-export function canSpendText(textSpent, estimate = 96, cap = TEXT_CAP_NEURONS) {
+export function canSpendText(textSpent, estimate = TEXT_CALL_NEURONS, cap = TEXT_CAP_NEURONS) {
   return textSpent + estimate <= cap;
 }
 // --- canSpendText end ---

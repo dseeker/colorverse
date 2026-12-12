@@ -34,10 +34,16 @@ import {
 
 describe("createBudget (V10 guard)", () => {
   it("refuses an image that would cross the 9,500 line", () => {
-    const budget = createBudget({ initialSpent: 9500 - 26.05 });
+    const budget = createBudget({ initialSpent: 9500 - 104 });
     expect(budget.canSpendImage()).toBe(true);
-    budget.spend(26.05);
+    budget.spend(104);
     expect(budget.canSpendImage()).toBe(false);
+  });
+
+  it("refunds a charge and never goes below zero", () => {
+    const budget = createBudget({ initialSpent: 200 });
+    expect(budget.refund(104)).toBe(96);
+    expect(budget.refund(500)).toBe(0);
   });
 
   it("starts from a spent value (resume) and never goes negative", () => {
@@ -329,10 +335,16 @@ describe("text batches and text cap (section 7)", () => {
     expect(GROUPS).toHaveLength(12);
   });
 
-  it("refuses a text call that would cross the 400 cap", () => {
+  it("refuses a text call that would cross the cap: two calls of 72 a day", () => {
     expect(canSpendText(0)).toBe(true);
-    expect(canSpendText(304)).toBe(true);
-    expect(canSpendText(305)).toBe(false);
+    expect(canSpendText(72)).toBe(true);
+    expect(canSpendText(73)).toBe(false);
+    expect(canSpendText(144)).toBe(false);
+  });
+
+  it("gives one batch holding the day's group when a day is passed", () => {
+    expect(textBatches("2026-01-01")).toEqual([[GROUPS[0]]]);
+    expect(textBatches("2026-01-14")).toEqual([[SEASONAL_GROUP]]);
   });
 });
 

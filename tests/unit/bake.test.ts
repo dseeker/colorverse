@@ -54,8 +54,8 @@ async function tmpOut(name: string) {
 
 describe("bake CLI helpers", () => {
   it("parseArgs defaults and validates the date", () => {
-    expect(parseArgs(["--date", "2027-01-01"]).out).toBe(path.join("out", "2027-01-01"));
-    expect(parseArgs(["--date", "2027-01-01", "--limit", "5"]).limit).toBe(5);
+    expect(parseArgs(["--date", "2027-01-13"]).out).toBe(path.join("out", "2027-01-13"));
+    expect(parseArgs(["--date", "2027-01-13", "--limit", "5"]).limit).toBe(5);
     expect(() => parseArgs(["--date", "tomorrow"])).toThrow(/bad --date/);
     expect(() => parseArgs(["--wat"])).toThrow(/unknown argument/);
   });
@@ -72,9 +72,9 @@ describe("bake CLI helpers", () => {
     expect(text).not.toMatch(/kawaii|geometric|minimalist/);
   });
 
-  it("planOnly returns 349 rows ordered classic first", () => {
-    const { slots, budget } = planOnly({ date: "2027-01-01" } as never);
-    expect(slots).toHaveLength(349);
+  it("planOnly returns the 80 rows of the rolling plan, classic first", () => {
+    const { slots, budget } = planOnly({ date: "2027-01-13" } as never);
+    expect(slots).toHaveLength(80);
     expect(slots[0].tier).toBe(1);
     expect(budget.fitsLine).toBe(true);
   });
@@ -125,17 +125,19 @@ describe("bakeLive (mocked Cloudflare, real files)", () => {
     const env = { CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_API_TOKEN: "tok" };
 
     const first = await bakeLive(
-      { date: "2027-01-01", out, limit: 5, textOnly: false },
+      { date: "2027-01-13", out, limit: 5, textOnly: false },
       env,
       fetchImpl
     );
     expect(first.okCount).toBe(5);
-    expect(calls.text).toBe(4);
+    expect(calls.text).toBe(1);
     expect(calls.image).toBe(5);
 
     const catalog = JSON.parse(await fs.readFile(path.join(out, "catalog.json"), "utf8"));
     expect(Object.keys(catalog.groups)).toHaveLength(13);
-    expect(catalog.groups.animals_pets.items.cat.title).toBe("Title cat");
+    expect(catalog.groups[SEASONAL_GROUP.key].items["spring-daisies"].title).toBe(
+      "Title spring-daisies"
+    );
 
     const manifest = JSON.parse(await fs.readFile(path.join(out, "manifest.json"), "utf8"));
     expect(manifest.slots).toHaveLength(5);
@@ -148,7 +150,7 @@ describe("bakeLive (mocked Cloudflare, real files)", () => {
     expect(meta.width).toBe(512);
 
     const again = await bakeLive(
-      { date: "2027-01-01", out, limit: 5, textOnly: false },
+      { date: "2027-01-13", out, limit: 5, textOnly: false },
       env,
       fetchImpl
     );
@@ -161,7 +163,7 @@ describe("bakeLive (mocked Cloudflare, real files)", () => {
     const { fetchImpl, calls } = mockCloudflare({ imageStatus: 429 });
     const env = { CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_API_TOKEN: "tok" };
     const result = await bakeLive(
-      { date: "2027-01-01", out, limit: 2, textOnly: false },
+      { date: "2027-01-13", out, limit: 2, textOnly: false },
       env,
       fetchImpl
     );
@@ -176,7 +178,7 @@ describe("bakeLive (mocked Cloudflare, real files)", () => {
     const { fetchImpl, calls } = mockCloudflare();
     const env = { CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_API_TOKEN: "tok" };
     const result = await bakeLive(
-      { date: "2027-01-01", out, limit: 5, textOnly: true },
+      { date: "2027-01-13", out, limit: 5, textOnly: true },
       env,
       fetchImpl
     );
@@ -189,7 +191,7 @@ describe("bakeLive (mocked Cloudflare, real files)", () => {
     const out = await tmpOut("seasonal");
     const { fetchImpl } = mockCloudflare();
     await bakeLive(
-      { date: "2027-01-01", out, textOnly: true },
+      { date: "2027-01-13", out, textOnly: true },
       { CLOUDFLARE_ACCOUNT_ID: "a", CLOUDFLARE_API_TOKEN: "t" },
       fetchImpl
     );

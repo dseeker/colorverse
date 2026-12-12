@@ -2,22 +2,23 @@
  * Scheduled daily bake for the image-proxy Worker (prebake-plan-v4, Worker route).
  *
  * Runs on a five-minute cron. Each tick does a small, resumable batch: one text batch
- * (gemma-4 through the AI binding) until the catalog is done, then up to
- * BAKE_TICK_IMAGE_CALLS image calls (flux-2-klein-4b). Images are staged in
+ * (gemma-4 through the AI binding, one group of the day) until the catalog is done, then up to
+ * BAKE_TICK_IMAGE_CALLS (one) image call (flux-2-klein-4b). Images are staged in
  * IMAGE_CACHE with a 3-day TTL; the GitHub Action pulls them through the public
  * /bake/* routes and publishes the monthly archive.
  *
  * Budget: the day's ledger (text + images) lives in the state record and is
  * checked before every call. BAKE_MAX_IMAGES caps image calls per day (used for
- * smoke tests); it defaults to the planned 349.
+ * smoke tests); it defaults to the planned 80 (rolling catalogue, planRollingDay).
  */
 import {
   CONFIG_VERSION,
   IMAGE_CALLS,
   IMAGE_SIZE,
   NEURONS_PER_IMAGE,
+  TEXT_CALL_NEURONS,
   USABLE_NEURONS,
-  planDay,
+  planRollingDay,
 } from "../../../src/shared/bake-config.js";
 import {
   createBudget,
@@ -37,10 +38,14 @@ import { CF_AI_MODEL } from "../../shared/constants.js";
 
 export const BAKE_TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 export const BAKE_STAGE_TTL_SECONDS = 3 * 24 * 60 * 60;
-export const BAKE_TICK_IMAGE_CALLS = 8;
-// After this many failed calls in a row the bake probes with one call per tick.
+export const BAKE_TICK_IMAGE_CALLS = 1;
+// Failed calls in a row before the bake is considered stuck (reported in status;
+// the bake already makes one call per tick).
 export const BAKE_FAILURE_BREAK = 8;
-export const BAKE_TEXT_CALL_ESTIMATE = 96;
+const QUOTA_RE = /quota|429|exceed|allocation|\b4006\b/i;
+// Errors where Cloudflare did not bill the call: 4006 (daily allowance) and 3030.
+const REFUND_RE = /\b4006\b|\b3030\b|allocation/i;
+export const BAKE_TEXT_CALL_ESTIMATE = TEXT_CALL_NEURONS; // 72
 export const BAKE_TEXT_ACCEPT_RATIO = 0.75;
 export const BAKE_TEXT_ERROR_LIMIT = 8;
 const TEXT_BATCH_ATTEMPTS = 2;
@@ -106,14 +111,14 @@ export function maxImages(env) {
 // --- maxImages end ---
 
 // --- plannedSlots start ---
-// Memoised: planDay sorts and hashes, and every tick needs the list several times.
+// Memoised: planRollingDay sorts and hashes, and every tick needs the list several times.
 const plannedCache = new Map();
 export function plannedSlots(day) {
   if (!plannedCache.has(day)) {
     if (plannedCache.size >= 4) {
       plannedCache.clear();
     }
-    plannedCache.set(day, orderSlots(planDay(day)));
+    plannedCache.set(day, orderSlots(planRollingDay(day)));
   }
   return plannedCache.get(day);
 }
@@ -249,12 +254,22 @@ export async function callText(env, batch, promptOptions = {}) {
 }
 // --- callText end ---
 
+// --- isQuotaError start ---
+export function isQuotaError(message) {
+  return QUOTA_RE.test(String(message ?? ""));
+}
+// --- isQuotaError end ---
+
+// --- isRefundableError start ---
+export function isRefundableError(message) {
+  return REFUND_RE.test(String(message ?? ""));
+}
+// --- isRefundableError end ---
+
+// Previous model text carried forward: { catalog: {group: {id: entry}}, categories: {group: entry} }.
 // --- fillGroupsFromFallback start ---
-export function fillGroupsFromFallback(state, batch) {
-  for (const group of batch) {
-    state.catalog[group.key] = Object.fromEntries(group.subjects.map(s => [s.id, fallbackText(s)]));
-    state.categories = { ...state.categories, [group.key]: fallbackCategory(group) };
-  }
+export function fillGroupsFromFallback(state, batch, previous = {}) {
+  applyTextBatch(state, batch, {}, {}, previous);
 }
 // --- fillGroupsFromFallback end ---
 
@@ -267,12 +282,16 @@ export function recordTextError(state, batchIndex, message) {
 // --- recordTextError end ---
 
 // --- applyTextBatch start ---
-export function applyTextBatch(state, batch, items, categories = {}) {
+// A subject with no valid text from the model keeps the previous day's model text
+// (`previous`), and only then the fallback. Same for the category.
+export function applyTextBatch(state, batch, items, categories = {}, previous = {}) {
   state.categories = state.categories ?? {};
   for (const group of batch) {
-    state.categories[group.key] = categories[group.key] ?? fallbackCategory(group);
+    const oldItems = previous.catalog?.[group.key] ?? {};
+    state.categories[group.key] =
+      categories[group.key] ?? previous.categories?.[group.key] ?? fallbackCategory(group);
     state.catalog[group.key] = Object.fromEntries(
-      group.subjects.map(s => [s.id, items[s.id] ?? fallbackText(s)])
+      group.subjects.map(s => [s.id, items[s.id] ?? oldItems[s.id] ?? fallbackText(s)])
     );
   }
 }
@@ -298,13 +317,52 @@ export async function previousDayTitles(env, day) {
 }
 // --- previousDayTitles end ---
 
+// Newest earlier model text for the batch's groups, from the saved states of up to
+// 14 earlier days (the group of the day was last baked a cycle ago). A KV read per
+// day, only when a batch failed. Entries that were fallback text are not carried.
+// --- previousCatalog start ---
+export async function previousCatalog(env, day, batch, lookbackDays = 14) {
+  const out = { catalog: {}, categories: {} };
+  const wanted = new Set(batch.map(g => g.key));
+  for (let back = 1; back <= lookbackDays && wanted.size > 0; back += 1) {
+    try {
+      const prev = new Date(new Date(`${day}T00:00:00Z`).getTime() - back * 86400000)
+        .toISOString()
+        .slice(0, 10);
+      const raw = await env.IMAGE_CACHE.get(stateKey(prev));
+      const old = raw ? JSON.parse(raw) : null;
+      for (const group of batch) {
+        const items = old?.catalog?.[group.key];
+        if (!items || !wanted.has(group.key)) {
+          continue;
+        }
+        const modelItems = Object.fromEntries(
+          Object.entries(items).filter(([, entry]) => entry?.source === "model")
+        );
+        if (Object.keys(modelItems).length === 0) {
+          continue;
+        }
+        out.catalog[group.key] = modelItems;
+        if (old.categories?.[group.key]?.source === "model") {
+          out.categories[group.key] = old.categories[group.key];
+        }
+        wanted.delete(group.key);
+      }
+    } catch {
+      // unreadable day: keep looking
+    }
+  }
+  return out;
+}
+// --- previousCatalog end ---
+
 // --- runTextStep start ---
 export async function runTextStep(env, state) {
   const batchIndex = state.textDone.length;
-  const batch = textBatches()[batchIndex];
+  const batch = textBatches(state.day)[batchIndex];
   const expected = batch.flatMap(g => g.subjects.map(s => s.id));
   if (!canSpendText(state.textSpent, BAKE_TEXT_CALL_ESTIMATE)) {
-    fillGroupsFromFallback(state, batch);
+    fillGroupsFromFallback(state, batch, await previousCatalog(env, state.day, batch));
     state.textDone.push(batchIndex);
     return { batchIndex, outcome: "fallback-budget" };
   }
@@ -312,6 +370,7 @@ export async function runTextStep(env, state) {
   state.spent += BAKE_TEXT_CALL_ESTIMATE;
   const avoidTitles = await previousDayTitles(env, state.day);
   let parsed;
+  let quota = false;
   try {
     const raw = await callText(env, batch, {
       day: state.day,
@@ -326,6 +385,12 @@ export async function runTextStep(env, state) {
       { avoidTitles }
     );
   } catch (err) {
+    // 4006 / 3030: the call was not billed, so take the charge back.
+    if (isRefundableError(err.message)) {
+      state.textSpent = Math.max(0, state.textSpent - BAKE_TEXT_CALL_ESTIMATE);
+      state.spent = Math.max(0, state.spent - BAKE_TEXT_CALL_ESTIMATE);
+    }
+    quota = isQuotaError(err.message);
     parsed = {
       ok: false,
       items: {},
@@ -341,8 +406,12 @@ export async function runTextStep(env, state) {
     recordTextError(state, batchIndex, parsed.errors.join("; "));
   }
   const accepted = parsed.validCount >= expected.length * BAKE_TEXT_ACCEPT_RATIO;
-  if (accepted || attempts >= TEXT_BATCH_ATTEMPTS) {
-    applyTextBatch(state, batch, parsed.items, parsed.categories);
+  // A quota error is final for the day: no second text call.
+  if (accepted || quota || attempts >= TEXT_BATCH_ATTEMPTS) {
+    const needsCarry =
+      parsed.validCount < expected.length || batch.some(g => !parsed.categories?.[g.key]);
+    const previous = needsCarry ? await previousCatalog(env, state.day, batch) : {};
+    applyTextBatch(state, batch, parsed.items, parsed.categories, previous);
     state.textDone.push(batchIndex);
     let outcome = "ok";
     if (parsed.validCount === 0) {
@@ -374,7 +443,11 @@ export async function attemptSlot(env, state, day, slot) {
     state.consecutiveFailures = (state.consecutiveFailures ?? 0) + 1;
     console.error(`[bake] ${day} ${key} failed: ${err.message}`);
     current.lastError = String(err.message).slice(0, 200);
-    if (/quota|429|exceed|allocation|\b4006\b/i.test(err.message)) {
+    if (isRefundableError(err.message)) {
+      // The charge was added before the call; this one was not billed.
+      state.spent = Math.max(0, state.spent - NEURONS_PER_IMAGE);
+    }
+    if (isQuotaError(err.message)) {
       current.status = "absent";
       current.reason = "quota";
     } else if (current.attempts >= maxAttemptsForTier(slot.tier)) {
@@ -395,9 +468,7 @@ export async function runImageStep(env, state, day) {
     const current = state.slots[slotKey(slot)];
     return !current || current.status === "pending";
   });
-  // Circuit breaker: after a run of failures, probe with a single call per tick.
-  const tickLimit =
-    (state.consecutiveFailures ?? 0) >= BAKE_FAILURE_BREAK ? 1 : BAKE_TICK_IMAGE_CALLS;
+  const tickLimit = BAKE_TICK_IMAGE_CALLS;
   const jobs = [];
   for (const slot of pending) {
     if (jobs.length >= tickLimit || state.calls >= cap) {
@@ -412,15 +483,21 @@ export async function runImageStep(env, state, day) {
     state.spent = budget.spent;
     jobs.push(slot);
   }
-  await Promise.all(jobs.map(slot => attemptSlot(env, state, day, slot)));
+  const rows = await Promise.all(jobs.map(slot => attemptSlot(env, state, day, slot)));
+  // The daily allowance is gone: stop the day, no retries and no more calls.
+  const stopped = rows.some(row => row.reason === "quota");
+  if (stopped) {
+    state.stopReason = "quota";
+  }
   // Full daily allowance used up (retries included): slots still waiting can
   // never run, so settle them. A smoke-test cap below the allowance does not.
-  if (state.calls >= IMAGE_CALLS) {
+  if (stopped || state.calls >= IMAGE_CALLS) {
+    const reason = stopped ? "quota" : "cap";
     for (const slot of pending) {
       const key = slotKey(slot);
       const current = state.slots[key];
       if (!current || current.status === "pending") {
-        state.slots[key] = { status: "absent", attempts: current?.attempts ?? 0, reason: "cap" };
+        state.slots[key] = { status: "absent", attempts: current?.attempts ?? 0, reason };
       }
     }
   }
@@ -436,7 +513,7 @@ export async function runBakeTick(env, now = new Date()) {
   const day = utcDay(now);
   const state = await loadState(env.IMAGE_CACHE, day);
   let summary;
-  if (state.textDone.length < textBatches().length) {
+  if (state.textDone.length < textBatches(day).length) {
     summary = { step: "text", ...(await runTextStep(env, state)) };
   } else if (!isSettled(state)) {
     summary = { step: "images", ...(await runImageStep(env, state, day)) };

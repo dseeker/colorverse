@@ -12,13 +12,15 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import {
-  planDay,
+  planRollingDay,
   CONFIG_VERSION,
   IMAGE_SIZE,
   GROUPS,
   SEASONAL_GROUP,
 } from "../src/shared/bake-config.js";
 import { orderSlots, slotKey, fallbackCategory } from "../src/shared/bake-core.js";
+import { archiveBase } from "../src/shared/archive-view.js";
+import { writeCurrent } from "./archive.js";
 import { SCHEMA_VERSION, validateCatalog, validateManifest } from "../src/shared/schema.js";
 
 export const DEFAULT_BASE = "https://colorverse-image-proxy.daniel-bca.workers.dev";
@@ -49,7 +51,7 @@ export function countStatuses(rows) {
 
 // --- buildManifest start ---
 export function buildManifest(state, day) {
-  const slots = orderSlots(planDay(day)).map(slot => {
+  const slots = orderSlots(planRollingDay(day)).map(slot => {
     const key = slotKey(slot);
     const row = state.slots?.[key];
     const ok = row?.status === "ok";
@@ -135,7 +137,14 @@ export async function pullImage(fetchImpl, base, day, row, outDir) {
 // --- pullImage end ---
 
 // --- pullDay start ---
-export async function pullDay({ base = DEFAULT_BASE, day, outDir, fetchImpl = fetch }) {
+export async function pullDay({
+  base = DEFAULT_BASE,
+  day,
+  outDir,
+  fetchImpl = fetch,
+  previousCurrent,
+  writeCurrentIndex = true,
+}) {
   const state = await (await fetchOrThrow(fetchImpl, `${base}/bake/status?day=${day}`)).json();
   const manifest = buildManifest(state, day);
   const catalog = buildCatalog(state, day);
@@ -154,6 +163,10 @@ export async function pullDay({ base = DEFAULT_BASE, day, outDir, fetchImpl = fe
   await fs.mkdir(outDir, { recursive: true });
   await fs.writeFile(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2));
   await fs.writeFile(path.join(outDir, "catalog.json"), JSON.stringify(catalog, null, 2));
+  // Rolling index at the month folder (the archive root of the monthly project).
+  if (writeCurrentIndex) {
+    await writeCurrent(path.dirname(outDir), { previous: previousCurrent });
+  }
   return { date: day, outDir, complete: manifest.complete, counts: manifest.counts };
 }
 // --- pullDay end ---
@@ -168,12 +181,34 @@ export function parseArgs(argv) {
 }
 // --- parseArgs end ---
 
+// A new month has no current.json yet: carry the previous month's live one forward.
+// Returns undefined when this month already has one, or when none can be fetched.
+// --- loadPreviousCurrent start ---
+export async function loadPreviousCurrent(monthDir, day, fetchImpl = fetch) {
+  try {
+    await fs.access(path.join(monthDir, "current.json"));
+    return undefined;
+  } catch {
+    // no current.json yet
+  }
+  try {
+    const first = new Date(`${day.slice(0, 7)}-01T00:00:00Z`);
+    const previousMonthDay = new Date(first.getTime() - 86400000).toISOString().slice(0, 10);
+    const res = await fetchImpl(`${archiveBase(previousMonthDay)}/current.json`);
+    return res.ok ? await res.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+// --- loadPreviousCurrent end ---
+
 // --- main start ---
 export async function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   const day = args.date ?? yesterdayUtc();
   const outDir = args.out ?? path.join("archive", day.slice(0, 7), day);
-  const summary = await pullDay({ base: args.base ?? DEFAULT_BASE, day, outDir });
+  const previousCurrent = await loadPreviousCurrent(path.dirname(outDir), day);
+  const summary = await pullDay({ base: args.base ?? DEFAULT_BASE, day, outDir, previousCurrent });
   process.stdout.write(`${JSON.stringify(summary)}\n`);
   return summary;
 }
