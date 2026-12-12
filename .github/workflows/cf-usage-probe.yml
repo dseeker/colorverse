@@ -1,0 +1,33 @@
+name: CF usage probe (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Verify token and list account fields for AI usage
+        run: |
+          API=https://api.cloudflare.com/client/v4
+          echo "== token verify"
+          curl -s -H "Authorization: Bearer $CF_TOKEN" "$API/user/tokens/verify" | jq -c '{success, status: .result.status}'
+          echo "== root query fields containing viewer/account/ai"
+          curl -s -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" \
+            "$API/graphql" -d '{"query":"{ __schema { queryType { fields { name } } } }"}' \
+            | jq -r '.data.__schema.queryType.fields[].name' | head -50
+          echo "== account type fields with ai/usage/neuron/billing"
+          curl -s -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" \
+            "$API/graphql" -d '{"query":"{ __type(name: \"AccountAiInferenceAdaptiveGroupsNode\") { name } }"}' | jq -c '.' | head -c 400; echo
+          curl -s -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" \
+            "$API/graphql" -d '{"query":"{ __schema { types { name } } }"}' \
+            | jq -r '.data.__schema.types[].name' | grep -iE "ai|neuron|usage|billing" | head -60
+          echo "== billing usage endpoint"
+          curl -s -H "Authorization: Bearer $CF_TOKEN" "$API/accounts/$CF_ACCOUNT/billing/usage/paygo" | jq -c '{success, errors: .errors[0].message, n: (.result|length?)}' || true
