@@ -1,0 +1,44 @@
+name: CF size probe (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: One call per size, neurons read before and after each
+        run: |
+          API=https://api.cloudflare.com/client/v4
+          neurons() {
+            local since="$1"
+            local q='query($acc: string, $since: Time) { viewer { accounts(filter: {accountTag: $acc}) { aiInferenceAdaptiveGroups(limit: 5000, filter: {datetime_geq: $since}) { sum { totalNeurons } dimensions { modelId } } } } }'
+            local body=$(jq -n --arg q "$q" --arg acc "$CF_ACCOUNT" --arg since "$since" '{query: $q, variables: {acc: $acc, since: $since}}')
+            curl -s -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" "$API/graphql" -d "$body" \
+              | jq -r '[.data.viewer.accounts[0].aiInferenceAdaptiveGroups[] | select(.dimensions.modelId=="@cf/black-forest-labs/flux-2-klein-4b") | .sum.totalNeurons] | add // 0 | floor'
+          }
+          call() {
+            local size="$1" out="img_$1.json"
+            local code=$(curl -s -o "$out" -w "%{http_code}" -X POST -H "Authorization: Bearer $CF_TOKEN" \
+              -F prompt="a cat sitting on a mat" -F width="$size" -F height="$size" \
+              "$API/accounts/$CF_ACCOUNT/ai/run/@cf/black-forest-labs/flux-2-klein-4b")
+            echo "size=$size http=$code bytes=$(wc -c < "$out")"
+            if [ "$code" = "200" ]; then jq -r '.result.image // .image // empty' "$out" | base64 -d > "img_$size.jpg" 2>/dev/null; file "img_$size.jpg" | cut -c1-160; fi
+          }
+          T0=$(date -u -d "-2 minutes" +%Y-%m-%dT%H:%M:%SZ)
+          echo "baseline since $T0: $(neurons "$T0") neurons"
+          call 512
+          sleep 240
+          T1=$(date -u -d "-10 minutes" +%Y-%m-%dT%H:%M:%SZ)
+          echo "after 512 call (window since $T1): $(neurons "$T1") neurons"
+          call 1024
+          sleep 240
+          echo "after 1024 call (window since $T1): $(neurons "$T1") neurons"
+          head -c 300 img_512.json 2>/dev/null; echo
