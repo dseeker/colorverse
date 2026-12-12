@@ -14,15 +14,13 @@ jobs:
       CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      - name: Query neuron usage per day and model
+      - name: Neurons per day, model and error code
         run: |
           API=https://api.cloudflare.com/client/v4
-          gql() { curl -s -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" "$API/graphql" -d "$1"; }
-          echo "== fields of Account that mention Inference"
-          gql '{"query":"{ __type(name:\"Account\") { fields { name } } }"}' | jq -r '.data.__type.fields[]?.name' | grep -i inference | head
-          echo "== Sum fields"
-          gql '{"query":"{ __type(name:\"AccountAiInferenceAdaptiveGroupsSum\") { fields { name } } }"}' | jq -r '.data.__type.fields[]?.name' | head -30
-          echo "== Filter input fields"
-          gql '{"query":"{ __type(name:\"AccountAiInferenceAdaptiveGroupsFilter_InputObject\") { inputFields { name } } }"}' | jq -r '.data.__type.inputFields[]?.name' | head -30
-          echo "== Account-scoped query (viewer.accounts with accountTag)"
-          gql "{\"query\":\"{ viewer { accounts(filter:{accountTag:\\\"$CF_ACCOUNT\\\"}) { accountTag } } }\"}" | jq -c '.errors // .data'
+          Q='query($acc: string) { viewer { accounts(filter: {accountTag: $acc}) { aiInferenceAdaptiveGroups(limit: 5000, filter: {date_geq: "2026-12-08", date_leq: "2026-12-12"}, orderBy: [date_ASC]) { count sum { totalNeurons } dimensions { date modelId errorCode } } } } }'
+          BODY=$(jq -n --arg q "$Q" --arg acc "$CF_ACCOUNT" '{query: $q, variables: {acc: $acc}}')
+          curl -s -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" "$API/graphql" -d "$BODY" > result.json
+          jq -c '.errors // "no errors"' result.json
+          jq -r '.data.viewer.accounts[0].aiInferenceAdaptiveGroups[] | [.dimensions.date, .dimensions.modelId, (.dimensions.errorCode // "ok"), .count, (.sum.totalNeurons | floor)] | @tsv' result.json | sort | head -200
+          echo "== per day totals"
+          jq -r '.data.viewer.accounts[0].aiInferenceAdaptiveGroups | group_by(.dimensions.date)[] | "\(.[0].dimensions.date)\tcalls=\(map(.count)|add)\tneurons=\(map(.sum.totalNeurons)|add|floor)"' result.json
