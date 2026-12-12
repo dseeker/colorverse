@@ -14,15 +14,15 @@ jobs:
       CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      - name: Find AI inference analytics and query usage
+      - name: Query neuron usage per day and model
         run: |
           API=https://api.cloudflare.com/client/v4
           gql() { curl -s -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" "$API/graphql" -d "$1"; }
-          echo "== AI-related analytics types"
-          gql '{"query":"{ __schema { types { name } } }"}' | jq -r '.data.__schema.types[].name' | grep -iE "inference|workersai|neuron" | grep -v Gateway | sort | head -40
-          echo "== account-level AI usage fields"
-          gql '{"query":"{ viewer { accounts { accountTag } } }"}' | jq -c '.errors // .data.viewer.accounts[0:1]'
-          echo "== dimension and field names of AccountAiInferenceAdaptiveGroups"
-          gql '{"query":"{ __type(name:\"AccountAiInferenceAdaptiveGroups\") { fields { name } } }"}' | jq -r '.data.__type.fields[]?.name' | head -40
-          echo "== dimension names"
-          gql '{"query":"{ __type(name:\"AccountAiInferenceAdaptiveGroupsDimensions\") { fields { name } } }"}' | jq -r '.data.__type.fields[]?.name' | head -40
+          echo "== fields of Account that mention Inference"
+          gql '{"query":"{ __type(name:\"Account\") { fields { name } } }"}' | jq -r '.data.__type.fields[]?.name' | grep -i inference | head
+          echo "== Sum fields"
+          gql '{"query":"{ __type(name:\"AccountAiInferenceAdaptiveGroupsSum\") { fields { name } } }"}' | jq -r '.data.__type.fields[]?.name' | head -30
+          echo "== Filter input fields"
+          gql '{"query":"{ __type(name:\"AccountAiInferenceAdaptiveGroupsFilter_InputObject\") { inputFields { name } } }"}' | jq -r '.data.__type.inputFields[]?.name' | head -30
+          echo "== Account-scoped query (viewer.accounts with accountTag)"
+          gql "{\"query\":\"{ viewer { accounts(filter:{accountTag:\\\"$CF_ACCOUNT\\\"}) { accountTag } } }\"}" | jq -c '.errors // .data'
