@@ -28,7 +28,7 @@ async function installLocalFixtures(page: Page, baseURL: string, archive: MockAr
       return;
     }
     // The daily archive is the only content source: index.json, the day's manifest.json and
-    // catalog.json, and its image files. With no archive every file is a 404.
+    // catalog.json, the rolling current.json, and the image files. With no archive every file is a 404.
     const month = archiveMonth(url.hostname);
     if (month) {
       await serveArchive(route, url, buildArchive(month, archive ?? defaultSpec), archive !== null);
@@ -73,11 +73,13 @@ async function serveArchive(
     await route.fulfill({ status: 404, body: "not found" });
   } else if (path === "/index.json") {
     await route.fulfill({ json: archive.index });
+  } else if (path === "/current.json") {
+    await route.fulfill({ json: archive.current });
   } else if (path === `/${archive.date}/manifest.json`) {
     await route.fulfill({ json: archive.manifest });
   } else if (path === `/${archive.date}/catalog.json`) {
     await route.fulfill({ json: archive.catalog });
-  } else if (path.startsWith(`/${archive.date}/`) && path.endsWith(".webp")) {
+  } else if (/^\/\d{4}-\d{2}-\d{2}\/.+\.webp$/.test(path)) {
     await route.fulfill({ contentType: "image/svg+xml", body: image });
   } else {
     await route.fulfill({ status: 404, body: "not found" });

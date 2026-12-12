@@ -2,7 +2,9 @@
  * The only data source of the page (DATA-PLAN, owner rule 2026-12-11). Loads the
  * newest valid baked day from the monthly Cloudflare Pages archive: its
  * catalog.json (categories, titles, descriptions, keywords, icons) and its
- * manifest.json (images). There is no UI here: src/app.js builds its site data
+ * manifest.json (images). When the month's rolling current.json is valid, the
+ * images come from it instead (the newest image of every subject and style across
+ * all days); otherwise the day's manifest is used. There is no UI here: src/app.js builds its site data
  * with buildSiteData() from the loaded day and asks this module for an image URL
  * and a per-item style. The rules are pure and tested in src/shared/archive-view.js
  * and src/shared/site-model.js; the fallback ladder is in src/shared/fallback.js.
@@ -12,8 +14,8 @@
  */
 import { resolveSlot, styleDisplayName } from "../shared/fallback.js";
 import * as view from "../shared/archive-view.js";
-import { buildSiteData } from "../shared/site-model.js";
-import { validateCatalog, validateManifest } from "../shared/schema.js";
+import { buildSiteData, rollingManifest } from "../shared/site-model.js";
+import { validateCatalog, validateCurrent, validateManifest } from "../shared/schema.js";
 
 export {
   buildSiteData,
@@ -29,6 +31,7 @@ export {
 // In-memory caches for the page session: one manifest per day, one index per month.
 const dayCache = new Map();
 const indexCache = new Map();
+const currentCache = new Map();
 
 // --- utcToday start ---
 export function utcToday(now = new Date()) {
@@ -107,6 +110,40 @@ export function loadIndex(date) {
 }
 // --- loadIndex end ---
 
+// --- loadCurrent start ---
+// current.json of the month of `date`, or null when it is missing or invalid (the page
+// then uses the day's manifest). One fetch per month and page session.
+export function loadCurrent(date) {
+  const month = view.monthOf(date);
+  if (!currentCache.has(month)) {
+    const promise = fetchJson(view.currentUrl(date))
+      .then(raw => {
+        const check = validateCurrent(raw);
+        if (!check.ok) {
+          warnOnce(`[archive] ${month} current.json rejected: ${check.errors[0]}`);
+          return null;
+        }
+        return raw;
+      })
+      .catch(() => null);
+    currentCache.set(month, promise);
+  }
+  return currentCache.get(month);
+}
+// --- loadCurrent end ---
+
+// --- withCurrent start ---
+// The day with its images taken from current.json: the manifest is rebuilt from the
+// rolling rows, and `current` (latestDate, text) rides along. Returns the day itself
+// when there is no current.json.
+export function withCurrent(day, current) {
+  if (!day || !current) {
+    return day;
+  }
+  return { ...day, manifest: rollingManifest(current), current };
+}
+// --- withCurrent end ---
+
 // --- isUsableDay start ---
 // A valid day for the page: a baked image, a catalog that passed validateCatalog
 // (schemaVersion 2) and at least one category with items.
@@ -179,10 +216,14 @@ export function hashText(text) {
 // --- hashText end ---
 
 // --- loadArchiveDay start ---
-// The newest valid day, or null when the archive is unreachable or has none.
+// The newest valid day, or null when the archive is unreachable or has none. Its
+// images come from the month's current.json when that is valid and holds images.
 export async function loadArchiveDay(today = utcToday()) {
   try {
-    return await loadTodaySet(today);
+    const day = await loadTodaySet(today);
+    const rolling = withCurrent(day, await loadCurrent(day.date));
+    // A current.json with no usable image cannot build a site: use the day's manifest.
+    return rolling !== day && !buildSiteData(rolling) ? day : rolling;
   } catch (err) {
     console.warn(`[archive] no valid day: ${err.message}`);
     return null;
@@ -254,8 +295,8 @@ export function resolveItemImage({ days, groupKey, subjectId, selection }) {
 // --- resolveItemImage end ---
 
 // --- cardStyleOptions start ---
-// Options of the per-card style select: the free styles baked for this subject
-// that day, classic first, then the others alphabetically. Paid styles never appear.
+// Options of the per-card style select: the free styles held for this subject
+// (baked that day, or in current.json), classic first, then the others alphabetically. Paid styles never appear.
 export function cardStyleOptions(manifest, groupKey, subjectId) {
   const own = (manifest?.slots ?? []).some(
     row => row.status === "ok" && row.group === groupKey && row.subjectId === subjectId
@@ -275,7 +316,7 @@ export function cardStyleOptions(manifest, groupKey, subjectId) {
 // --- resolveCardImage start ---
 // Style and image of one archive card. `selection` is the global selector (view.MIXED
 // or a style key); `override` is the style picked on this card, which wins while it
-// is one of the card's options. The image goes through resolveSlot, so the L2 tag
+// is one of the card's options (the styles held for the subject). The image goes through resolveSlot, so the L2 tag
 // and the other fallbacks still work. `selected` is the style of the image shown.
 export function resolveCardImage({ days, groupKey, subjectId, selection, override }) {
   const today = days[0];
@@ -290,7 +331,16 @@ export function resolveCardImage({ days, groupKey, subjectId, selection, overrid
     style = selection;
   }
   if (view.isPaidOnlyStyle(style)) {
-    return { style, selected: style, options, locked: true, url: null, level: null, tag: null };
+    return {
+      style,
+      selected: style,
+      options,
+      locked: true,
+      url: null,
+      level: null,
+      tag: null,
+      isNew: false,
+    };
   }
   const result = resolveSlot({
     days,
@@ -313,6 +363,31 @@ export function resolveCardImage({ days, groupKey, subjectId, selection, overrid
     url: result.url,
     level: result.level,
     tag: result.tag,
+    date: result.date ?? null,
+    isNew: isNewToday(today, result.date),
   };
 }
 // --- resolveCardImage end ---
+
+// --- isNewToday start ---
+// "New today": the image was baked on the latest day of current.json. Never true
+// without current.json.
+export function isNewToday(day, imageDate) {
+  const latest = day?.current?.latestDate;
+  return Boolean(latest && imageDate && imageDate === latest);
+}
+// --- isNewToday end ---
+
+// --- todayStyleCount start ---
+// How many images of a group were baked on the latest day (rows of current.json
+// `images` whose date is latestDate). 0 without current.json.
+export function todayStyleCount(day, groupKey) {
+  const latest = day?.current?.latestDate;
+  if (!latest) {
+    return 0;
+  }
+  return Object.values(day.current.images ?? {}).filter(
+    image => image?.group === groupKey && image.date === latest
+  ).length;
+}
+// --- todayStyleCount end ---

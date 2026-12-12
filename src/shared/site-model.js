@@ -2,7 +2,11 @@
  * Site data adapter (DATA-PLAN, owner rule 2026-12-11). The page renders from one
  * object that is built here from one loaded archive day: the day's catalog.json
  * (schemaVersion 2: `categories` array and `groups` object) and manifest.json
- * (which subjects have an image). Nothing in this file names a category.
+ * (which subjects have an image). When the archive's rolling current.json is
+ * loaded, the day carries `current` and a manifest built from it by
+ * rollingManifest(): the images are the newest of every (subject, style) pair,
+ * and the items of a category are the subjects that hold at least one image.
+ * Nothing in this file names a category.
  *
  * Shape of the result (the shape the page already renders from):
  *   {
@@ -16,6 +20,7 @@
  *             title, description, keywords,
  *             archive: { groupKey, subjectId },
  *             hasImage,                   // at least one ok slot in the manifest
+ *             styles,                     // style keys held for the subject, classic ("") first
  *             url,                        // classic (else first) image, null without one
  *           },
  *         },
@@ -29,14 +34,23 @@
 import { slotUrl } from "./fallback.js";
 import { titleFromSubjectId } from "./archive-view.js";
 
+// --- textEntries start ---
+// The text entries of one subject, best first: the rolling current.json `text`
+// (the newest model text carried across days), then the day's catalog entry.
+function textEntries(catalog, groupKey, subjectId, text) {
+  return [text?.[groupKey]?.[subjectId], catalog?.groups?.[groupKey]?.[subjectId]];
+}
+// --- textEntries end ---
+
 // --- itemTitle start ---
 // The model's title when the bake produced one (source "model"); otherwise a
 // readable name from the subject id. Older catalogs hold cut-off fallback titles,
-// which have no source and are never shown.
-export function itemTitle(catalog, groupKey, subjectId) {
-  const entry = catalog?.groups?.[groupKey]?.[subjectId];
-  if (entry?.source === "model" && typeof entry.title === "string" && entry.title.trim()) {
-    return entry.title.trim();
+// which have no source and are never shown. `text` is current.json's `text`.
+export function itemTitle(catalog, groupKey, subjectId, text = null) {
+  for (const entry of textEntries(catalog, groupKey, subjectId, text)) {
+    if (entry?.source === "model" && typeof entry.title === "string" && entry.title.trim()) {
+      return entry.title.trim();
+    }
   }
   return titleFromSubjectId(subjectId);
 }
@@ -44,14 +58,15 @@ export function itemTitle(catalog, groupKey, subjectId) {
 
 // --- itemDescription start ---
 // The model's description when the bake produced one (source "model"), otherwise null.
-export function itemDescription(catalog, groupKey, subjectId) {
-  const entry = catalog?.groups?.[groupKey]?.[subjectId];
-  if (
-    entry?.source === "model" &&
-    typeof entry.description === "string" &&
-    entry.description.trim()
-  ) {
-    return entry.description.trim();
+export function itemDescription(catalog, groupKey, subjectId, text = null) {
+  for (const entry of textEntries(catalog, groupKey, subjectId, text)) {
+    if (
+      entry?.source === "model" &&
+      typeof entry.description === "string" &&
+      entry.description.trim()
+    ) {
+      return entry.description.trim();
+    }
   }
   return null;
 }
@@ -59,42 +74,83 @@ export function itemDescription(catalog, groupKey, subjectId) {
 
 // --- itemKeywords start ---
 // The model's keywords (source "model"), otherwise [].
-export function itemKeywords(catalog, groupKey, subjectId) {
-  const entry = catalog?.groups?.[groupKey]?.[subjectId];
-  if (entry?.source === "model" && Array.isArray(entry.keywords)) {
-    return entry.keywords.filter(word => typeof word === "string" && word.trim());
+export function itemKeywords(catalog, groupKey, subjectId, text = null) {
+  for (const entry of textEntries(catalog, groupKey, subjectId, text)) {
+    if (entry?.source === "model" && Array.isArray(entry.keywords)) {
+      return entry.keywords.filter(word => typeof word === "string" && word.trim());
+    }
   }
   return [];
 }
 // --- itemKeywords end ---
 
+// --- rollingManifest start ---
+// A manifest-shaped object from current.json: one ok row per (subject, style) pair
+// with its own url and date, newest first (then by key), so everything that reads a
+// manifest (findSlot, the style lists, the day's pick) works on the rolling images.
+// Rows that are not objects with string fields are skipped.
+export function rollingManifest(current) {
+  const rows = [];
+  for (const [key, image] of Object.entries(current?.images ?? {})) {
+    if (
+      image &&
+      typeof image.group === "string" &&
+      typeof image.subjectId === "string" &&
+      typeof image.style === "string" &&
+      typeof image.url === "string" &&
+      typeof image.date === "string"
+    ) {
+      rows.push({
+        key,
+        group: image.group,
+        subjectId: image.subjectId,
+        style: image.style,
+        status: "ok",
+        file: null,
+        url: image.url,
+        date: image.date,
+      });
+    }
+  }
+  rows.sort((a, b) => b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
+  return { schemaVersion: 2, date: current?.latestDate ?? null, slots: rows };
+}
+// --- rollingManifest end ---
+
 // --- buildItem start ---
 // One item of a category. The image url is the classic slot when baked, else the
-// first ok slot of the subject; an item with no ok slot has hasImage false and no url.
+// first ok slot of the subject; `styles` lists every style held for it; an item with no ok slot has hasImage false and no url.
 function buildItem(day, groupKey, subjectId, okRows) {
   const rows = okRows.filter(row => row.group === groupKey && row.subjectId === subjectId);
   const row = rows.find(candidate => candidate.style === "classic") ?? rows[0] ?? null;
-  const title = itemTitle(day.catalog, groupKey, subjectId);
+  const text = day.current?.text;
+  const title = itemTitle(day.catalog, groupKey, subjectId, text);
+  const styles = rows.map(candidate => (candidate.style === "classic" ? "" : candidate.style));
   return {
     title,
-    description: itemDescription(day.catalog, groupKey, subjectId) ?? `${title} coloring page`,
-    keywords: itemKeywords(day.catalog, groupKey, subjectId),
+    description:
+      itemDescription(day.catalog, groupKey, subjectId, text) ?? `${title} coloring page`,
+    keywords: itemKeywords(day.catalog, groupKey, subjectId, text),
     archive: { groupKey, subjectId },
     hasImage: row !== null,
+    styles: [...new Set(styles)].sort((a, b) =>
+      a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)
+    ),
     url: row ? slotUrl(day, row) : null,
   };
 }
 // --- buildItem end ---
 
 // --- buildCategoryItems start ---
-// Items of one group: every subject of the day's catalog for that group plus every
-// subject that has a baked slot. Items with an image come first, each part in
-// subject-id order, so a category thumbnail is the first item that has a picture.
+// Items of one group. From a rolling current.json: the subjects that hold at least
+// one image. From a single day: every subject of the day's catalog for that group
+// plus every subject that has a baked slot. Items with an image come first, each
+// part in subject-id order, so a category thumbnail is the first item with a picture.
 function buildCategoryItems(day, groupKey, okRows) {
-  const ids = new Set([
-    ...Object.keys(day.catalog?.groups?.[groupKey] ?? {}),
-    ...okRows.filter(row => row.group === groupKey).map(row => row.subjectId),
-  ]);
+  const baked = okRows.filter(row => row.group === groupKey).map(row => row.subjectId);
+  const ids = new Set(
+    day.current ? baked : [...Object.keys(day.catalog?.groups?.[groupKey] ?? {}), ...baked]
+  );
   const items = [...ids]
     .sort()
     .map(subjectId => [subjectId, buildItem(day, groupKey, subjectId, okRows)]);

@@ -7,6 +7,7 @@
 import { GROUPS, SEASONAL_GROUP } from "./bake-config.js";
 
 export const SCHEMA_VERSION = 2;
+export const CURRENT_VERSION = 1;
 
 /**
  * Icon used for a category the model did not describe. A Font Awesome 5 solid class.
@@ -130,6 +131,31 @@ export function validateCatalog(obj) {
   return { ok: errors.length === 0, errors };
 }
 // --- validateCatalog end ---
+
+// --- validateCurrent start ---
+// The rolling index current.json: `version` 1, a latestDate, `images` an object. The
+// rows of `images` are not checked one by one; the site model skips a row that is
+// malformed. `text`, when present, must be an object.
+export function validateCurrent(obj) {
+  const errors = [];
+  if (!isPlainObject(obj)) {
+    return { ok: false, errors: ["not an object"] };
+  }
+  if (obj.version !== CURRENT_VERSION) {
+    errors.push(`version ${JSON.stringify(obj.version)} is not ${CURRENT_VERSION}`);
+  }
+  if (typeof obj.latestDate !== "string" || !DATE_RE.test(obj.latestDate)) {
+    errors.push("latestDate must match YYYY-MM-DD");
+  }
+  if (!isPlainObject(obj.images)) {
+    errors.push("images must be an object");
+  }
+  if (obj.text !== undefined && !isPlainObject(obj.text)) {
+    errors.push("text must be an object");
+  }
+  return { ok: errors.length === 0, errors };
+}
+// --- validateCurrent end ---
 
 // --- validateManifest start ---
 export function validateManifest(obj) {

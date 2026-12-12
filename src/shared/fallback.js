@@ -32,7 +32,8 @@ export function findSlot(manifest, groupKey, subjectId, style) {
  */
 // --- slotUrl start ---
 export function slotUrl(day, row) {
-  return `${day.base}/${day.date}/${row.file}`;
+  // A rolling row (from current.json) carries its own absolute url.
+  return typeof row.url === "string" ? row.url : `${day.base}/${day.date}/${row.file}`;
 }
 // --- slotUrl end ---
 
@@ -54,7 +55,13 @@ export function resolveSlot({
   const today = days[0];
   const exact = today && findSlot(today.manifest, groupKey, subjectId, style);
   if (exact) {
-    return { level: 1, url: slotUrl(today, exact), tag: null, day: today.date };
+    return {
+      level: 1,
+      url: slotUrl(today, exact),
+      tag: null,
+      day: today.date,
+      date: exact.date ?? null,
+    };
   }
 
   const otherStyle = today && otherStyleFor(today.manifest, groupKey, subjectId, style);
@@ -64,6 +71,7 @@ export function resolveSlot({
       url: slotUrl(today, otherStyle),
       tag: `Shown in ${styleDisplayName(otherStyle.style ?? otherStyle.key.split("__").pop())}`,
       day: today.date,
+      date: otherStyle.date ?? null,
       style: otherStyle.style,
     };
   }

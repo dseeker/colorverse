@@ -1296,6 +1296,46 @@ function archiveStyleSelectHtml(categoryKey, itemKey, info, title) {
 }
 // --- archiveStyleSelectHtml end ---
 
+// --- newTodayBadgeHtml start ---
+// The small "New today" badge on a card whose shown image was baked on the latest day.
+function newTodayBadgeHtml(info) {
+  return info?.isNew
+    ? '<span data-new-today class="new-today-badge absolute top-2 left-2 z-30 rounded-full bg-primary-600 text-white text-xs font-semibold px-2 py-0.5">New today</span>'
+    : "";
+}
+// --- newTodayBadgeHtml end ---
+
+// --- updateNewTodayBadge start ---
+// Add or remove the badge after a per-card style change.
+function updateNewTodayBadge(card, info) {
+  const box = card.querySelector("img")?.parentNode;
+  if (!box) {
+    return;
+  }
+  box.querySelector("[data-new-today]")?.remove();
+  if (info?.isNew) {
+    box.insertAdjacentHTML("beforeend", newTodayBadgeHtml(info));
+  }
+}
+// --- updateNewTodayBadge end ---
+
+// --- todayHeaderLine start ---
+// "Today: <category> in <n> styles" for the category page header; "" when no image of
+// the category was baked on the latest day.
+function todayHeaderLine(categoryKey) {
+  const category = siteData?.categories?.[categoryKey];
+  const day = archiveDays?.[0];
+  if (!category || !day || !archiveMod) {
+    return "";
+  }
+  const count = archiveMod.todayStyleCount(day, category.group);
+  if (count === 0) {
+    return "";
+  }
+  return `<p class="mt-2 text-white font-medium" data-today-line>Today: ${escapeHtml(category.title)} in ${count} ${count === 1 ? "style" : "styles"}</p>`;
+}
+// --- todayHeaderLine end ---
+
 // --- applyArchiveCardImage start ---
 // Point one image at the card's current style. `direct` loads it now (a per-card
 // pick); otherwise only data-src changes and the lazy loader fetches it.
@@ -1335,6 +1375,9 @@ function onArchiveCardStyleChange(select) {
   const card = select.closest("[data-archive-card]");
   const img = card ? card.querySelector("img") : document.getElementById("coloring-image");
   applyArchiveCardImage(img, info, true);
+  if (card) {
+    updateNewTodayBadge(card, info);
+  }
   if (!card && info.url) {
     const download = document.querySelector(".actions-panel a[download]");
     if (download) {
@@ -2202,6 +2245,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                 <div>
                     <h1 class="text-3xl font-bold">${escCatTitle}</h1>
                     <p class="mt-2 text-white text-opacity-90 max-w-2xl">${escCatDesc}</p>
+                    ${todayHeaderLine(categoryKey)}
                 </div>
             </div>
         </div>
@@ -2261,6 +2305,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
                          ${archiveCard ? `data-archive-category="${escapeHtml(categoryKey)}" data-archive-item="${escapeHtml(itemKey)}" title="${escapeHtml(archiveCard.tag || "")}"` : ""}
                          alt="${escItemTitle}"
                          class="w-full aspect-square object-contain group-hover:opacity-80 transition-opacity relative z-10">
+                    ${archiveCard ? newTodayBadgeHtml(archiveCard) : ""}
                     <div class="absolute inset-0 bg-primary-600 bg-opacity-0 group-hover:bg-opacity-20 transition-all duration-300 flex items-center justify-center z-20 pointer-events-none">
                         <div class="bg-white p-2 rounded-full opacity-0 group-hover:opacity-100 transform scale-50 group-hover:scale-100 transition-all duration-300">
                             <i class="fas fa-eye text-primary-600"></i>
@@ -4178,7 +4223,7 @@ async function loadSiteData() {
   siteData = null;
   archiveDays = null;
   try {
-    archiveMod = await import("./services/dailySet.js?v=4");
+    archiveMod = await import("./services/dailySet.js?v=5");
   } catch (err) {
     console.warn("[archive] module not loaded:", err);
     showLoading(false);
@@ -4190,10 +4235,13 @@ async function loadSiteData() {
     archiveDays = [day];
     siteData = data;
     imageUrlCache.clear();
-    // Earlier days feed the L3 rung of the image ladder; they arrive in the background.
-    archiveMod.loadHistory(day.date).then(history => {
-      archiveDays = [day, ...history];
-    });
+    // Without current.json, earlier days feed the L3 rung of the image ladder; they
+    // arrive in the background. The rolling images already hold the newest of every pair.
+    if (!day.current) {
+      archiveMod.loadHistory(day.date).then(history => {
+        archiveDays = [day, ...history];
+      });
+    }
   }
   showLoading(false);
   return siteData;

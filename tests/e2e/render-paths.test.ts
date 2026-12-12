@@ -131,7 +131,7 @@ test.describe("Render paths end-to-end", () => {
     ]);
   });
 
-  test("category page shows the day's items; an item with no image keeps the empty placeholder", async ({
+  test("category page shows the subjects that hold an image; a subject with none has no card", async ({
     page,
   }) => {
     const imageRequests: string[] = [];
@@ -143,13 +143,11 @@ test.describe("Render paths end-to-end", () => {
     });
     await page.goto("/#category/animals_pets");
     const cards = page.locator("a.category-card[href^='#item/']");
-    await expect(cards).toHaveCount(4);
+    await expect(cards).toHaveCount(3);
     await expect(cards.nth(0)).toContainText("Bouncy Bunny");
     await expect(page.locator("h1").first()).toContainText("Animal Friends");
-    const turtle = page.locator("a[href*='/shy-turtle']");
-    await expect(turtle).toContainText("Shy Turtle");
-    const turtleSrc = await turtle.locator("img").getAttribute("data-src");
-    expect(turtleSrc).toMatch(/^data:image\/gif/);
+    // shy-turtle holds no image in current.json, so it is not an item
+    await expect(page.locator("a[href*='/shy-turtle']")).toHaveCount(0);
     const puppySrc = await page
       .locator("a[href*='/sunny-puppy']")
       .locator("img")
@@ -166,16 +164,54 @@ test.describe("Render paths end-to-end", () => {
     await page.goto("/#category/animals_pets");
     const select = page.locator("select[data-archive-style-select][data-item='sunny-puppy']");
     await expect(select.locator("option")).toHaveText(["Classic", "Kawaii & Cute"]);
-    // a subject baked in one style offers only that style; one with no image has no select
+    // the options are the styles held in current.json for the subject, classic first,
+    // including a style baked on an earlier day
+    await expect(
+      page.locator("select[data-archive-style-select][data-item='window-cat'] option")
+    ).toHaveText(["Classic", "Doodle & Sketch", "Kawaii & Cute"]);
+    // a subject held in one style offers only that style
     await expect(
       page.locator("select[data-archive-style-select][data-item='bouncy-bunny'] option")
     ).toHaveText(["Classic"]);
-    await expect(
-      page.locator("select[data-archive-style-select][data-item='shy-turtle']")
-    ).toHaveCount(0);
     await select.selectOption("kawaii");
     const image = page.locator("[data-archive-card]:has(select[data-item='sunny-puppy']) img");
     await expect(image).toHaveAttribute("data-src", /sunny-puppy__kawaii\.webp$/);
+  });
+
+  test("a card whose image is from the latest day shows New today; the header counts the day's styles", async ({
+    page,
+  }) => {
+    await page.goto("/#category/animals_pets");
+    const cat = page.locator("[data-archive-card]:has(select[data-item='window-cat'])");
+    await cat.locator("select").selectOption("");
+    await expect(cat.locator("[data-new-today]")).toHaveText("New today");
+    // an image from an earlier day has no badge
+    await cat.locator("select").selectOption("doodle");
+    await expect(cat.locator("img")).toHaveAttribute("data-src", /window-cat__doodle\.webp$/);
+    await expect(cat.locator("[data-new-today]")).toHaveCount(0);
+    // sunny-puppy (2) + window-cat (2) + bouncy-bunny (1) styles baked on the latest day
+    await expect(page.locator("[data-today-line]")).toHaveText("Today: Animal Friends in 5 styles");
+  });
+
+  test("the item page shows the current.json image of a style baked on an earlier day", async ({
+    page,
+  }) => {
+    await page.goto("/#item/classic/animals_pets/window-cat");
+    const select = page.locator("select[data-archive-style-select][data-item='window-cat']");
+    await expect(select.locator("option")).toHaveText([
+      "Classic",
+      "Doodle & Sketch",
+      "Kawaii & Cute",
+    ]);
+    await select.selectOption("doodle");
+    const src = await page.evaluate(() =>
+      document.querySelector("#coloring-image")?.getAttribute("src")
+    );
+    expect(src).toMatch(
+      /^https:\/\/colorverse-archive-\d{4}-\d{2}\.pages\.dev\/\d{4}-\d{2}-\d{2}\/animals_pets\/window-cat__doodle\.webp$/
+    );
+    // baked the day before the month's first day, so not under the latest day's path
+    expect(src).not.toMatch(/-01\/animals_pets/);
   });
 
   test("item page shows the day's title and description", async ({ page }) => {

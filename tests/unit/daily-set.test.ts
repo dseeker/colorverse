@@ -405,3 +405,122 @@ describe("schema checks in loadDay, itemDescription and itemKeywords", () => {
     expect(itemKeywords(undefined, "x", "y")).toEqual([]);
   });
 });
+
+// --- currentRow start ---
+const currentRow = (group: string, subjectId: string, style: string, date: string) => ({
+  group,
+  subjectId,
+  style,
+  date,
+  url: `https://colorverse-archive-${date.slice(0, 7)}.pages.dev/${date}/${group}/${subjectId}__${style}.webp`,
+});
+// --- currentRow end ---
+
+// A subject (dog) baked only on an older day, cat in two styles (one older), trex today.
+const current = {
+  version: 1,
+  latestDate: DAY,
+  imageCount: 5,
+  images: {
+    "animals_pets/cat__classic": currentRow("animals_pets", "cat", "classic", DAY),
+    "animals_pets/cat__doodle": currentRow("animals_pets", "cat", "doodle", "2026-12-30"),
+    "animals_pets/dog__classic": currentRow("animals_pets", "dog", "classic", "2026-12-29"),
+    "animals_pets/dog__kawaii": currentRow("animals_pets", "dog", "kawaii", "2026-12-29"),
+    "dinosaurs/trex__classic": currentRow("dinosaurs", "trex", "classic", DAY),
+  },
+  text: {
+    animals_pets: {
+      dog: { title: "Happy Dog", description: "A happy dog.", keywords: ["dog"], source: "model" },
+    },
+  },
+};
+
+describe("rolling current.json", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // --- loadRolling start ---
+  async function loadRolling(routes: Record<string, unknown> = {}) {
+    stubArchive({
+      [`${BASE}/${DAY}/manifest.json`]: manifest,
+      [`${BASE}/${DAY}/catalog.json`]: catalog,
+      ...routes,
+    });
+    const mod = await import("../../src/services/dailySet.js");
+    const day = await mod.loadArchiveDay(DAY);
+    return { mod, day };
+  }
+  // --- loadRolling end ---
+
+  it("shows the image of a subject that was baked on an older day", async () => {
+    const { mod, day } = await loadRolling({ [`${BASE}/current.json`]: current });
+    expect(day?.current?.latestDate).toBe(DAY);
+    const data = mod.buildSiteData(day);
+    const dog = data.categories.animals_pets.items.dog;
+    expect(dog.hasImage).toBe(true);
+    expect(dog.url).toBe(current.images["animals_pets/dog__classic"].url);
+    expect(dog.title).toBe("Happy Dog");
+    // the day's manifest has no dog slot
+    expect(
+      manifest.slots.some(slotRow => slotRow.subjectId === "dog" && slotRow.status === "ok")
+    ).toBe(false);
+  });
+
+  it("lists every style held for a subject, classic first, on the card and the item", async () => {
+    const { mod, day } = await loadRolling({ [`${BASE}/current.json`]: current });
+    const data = mod.buildSiteData(day);
+    expect(data.categories.animals_pets.items.cat.styles).toEqual(["", "doodle"]);
+    expect(data.categories.animals_pets.items.dog.styles).toEqual(["", "kawaii"]);
+    const options = mod.cardStyleOptions(day.manifest, "animals_pets", "cat");
+    expect(options.map(option => option.value)).toEqual(["", "doodle"]);
+    // a held style older than the latest day resolves to its own url
+    const card = mod.resolveCardImage({
+      days: [day],
+      groupKey: "animals_pets",
+      subjectId: "cat",
+      selection: "doodle",
+    });
+    expect(card.url).toBe(current.images["animals_pets/cat__doodle"].url);
+    expect(card.tag).toBeNull();
+    expect(card.isNew).toBe(false);
+  });
+
+  it("marks only images from latestDate as new and counts the day's styles per group", async () => {
+    const { mod, day } = await loadRolling({ [`${BASE}/current.json`]: current });
+    const shown = mod.resolveCardImage({
+      days: [day],
+      groupKey: "animals_pets",
+      subjectId: "cat",
+      selection: "",
+    });
+    expect(shown.isNew).toBe(true);
+    expect(mod.todayStyleCount(day, "animals_pets")).toBe(1);
+    expect(mod.todayStyleCount(day, "dinosaurs")).toBe(1);
+    expect(mod.todayStyleCount(day, "vehicles_machines")).toBe(0);
+  });
+
+  it("falls back to the day's manifest when current.json is missing", async () => {
+    const { mod, day } = await loadRolling();
+    expect(day?.current).toBeUndefined();
+    expect(day?.manifest).toEqual(manifest);
+    expect(mod.todayStyleCount(day, "animals_pets")).toBe(0);
+    const data = mod.buildSiteData(day);
+    expect(data.categories.animals_pets.items.cat.styles).toEqual(["", "kawaii"]);
+  });
+
+  it("falls back to the day's manifest when current.json has a bad version or images", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bad = await loadRolling({ [`${BASE}/current.json`]: { ...current, version: 2 } });
+    expect(bad.day?.manifest).toEqual(manifest);
+    vi.resetModules();
+    const array = await loadRolling({ [`${BASE}/current.json`]: { ...current, images: [] } });
+    expect(array.day?.manifest).toEqual(manifest);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});

@@ -6,6 +6,8 @@ import {
   categoryIcon,
   searchTermsFromCategories,
   itemTitle,
+  itemDescription,
+  rollingManifest,
 } from "../../../src/shared/site-model.js";
 import { validateCatalog, validateManifest } from "../../../src/shared/schema.js";
 
@@ -199,5 +201,69 @@ describe("searchTermsFromCategories", () => {
   it("is empty without categories", () => {
     expect(searchTermsFromCategories({}, 6)).toEqual([]);
     expect(searchTermsFromCategories(undefined)).toEqual([]);
+  });
+});
+
+describe("rolling current.json", () => {
+  const OLD = "2027-02-01";
+  const row = (group: string, subjectId: string, style: string, date: string) => ({
+    group,
+    subjectId,
+    style,
+    date,
+    url: `${BASE}/${date}/${group}/${subjectId}__${style}.webp`,
+  });
+  const current = {
+    version: 1,
+    latestDate: DATE,
+    imageCount: 4,
+    images: {
+      "animals_pets/dog__classic": row("animals_pets", "dog", "classic", OLD),
+      "animals_pets/dog__doodle": row("animals_pets", "dog", "doodle", OLD),
+      "animals_pets/dog__kawaii": row("animals_pets", "dog", "kawaii", DATE),
+      "dinosaurs/trex__classic": row("dinosaurs", "trex", "classic", DATE),
+    },
+    text: {
+      animals_pets: {
+        dog: { title: "Rolling Dog", description: "Newest dog text.", source: "model", date: DATE },
+        cat: { title: "Rolling Cat", description: "Cat text.", source: "fallback", date: DATE },
+      },
+    },
+  };
+  const rolling = { ...day, manifest: rollingManifest(current), current };
+
+  it("builds one ok row per held pair, newest first", () => {
+    const slots = rollingManifest(current).slots;
+    expect(slots).toHaveLength(4);
+    expect(slots.every(slotRow => slotRow.status === "ok")).toBe(true);
+    expect(slots[0].date).toBe(DATE);
+  });
+
+  it("lists as items only the subjects that hold an image, with every held style", () => {
+    const data = buildSiteData(rolling);
+    // cat and owl are in the catalog but hold no image; seasonal has none at all
+    expect(Object.keys(data.categories.beta.items)).toEqual(["dog"]);
+    expect(data.categories.beta.items.dog.styles).toEqual(["", "doodle", "kawaii"]);
+    expect(data.categories.beta.items.dog.url).toBe(
+      `${BASE}/${OLD}/animals_pets/dog__classic.webp`
+    );
+    expect(data.categories.gamma).toBeUndefined();
+    expect(Object.keys(data.categories)).toEqual(["alpha", "beta"]);
+  });
+
+  it("takes model text from current.json, else the catalog rules", () => {
+    const data = buildSiteData(rolling);
+    expect(data.categories.beta.items.dog.title).toBe("Rolling Dog");
+    expect(data.categories.beta.items.dog.description).toBe("Newest dog text.");
+    // trex has no current text: the day's catalog entry applies
+    expect(data.categories.alpha.items.trex.title).toBe("Tiny T-Rex");
+    // fallback text is never shown
+    expect(itemTitle(catalog, "animals_pets", "cat", current.text)).toBe("Cat");
+    expect(itemDescription(catalog, "animals_pets", "cat", current.text)).toBeNull();
+  });
+
+  it("skips malformed image rows", () => {
+    const slots = rollingManifest({ images: { a: { group: "x" }, b: null } }).slots;
+    expect(slots).toEqual([]);
   });
 });

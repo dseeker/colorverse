@@ -1,6 +1,6 @@
 /**
  * A mocked daily archive for the e2e tests: index.json, manifest.json, catalog.json
- * (schemaVersion 2) and the image files of one day, served at the archive host the
+ * (schemaVersion 2), the rolling current.json and the image files of one day, served at the archive host the
  * page uses (colorverse-archive-<YYYY-MM>.pages.dev). The page reads everything
  * from here; there is no other category or item source.
  */
@@ -23,6 +23,8 @@ export interface MockSubject {
   keywords: string[];
   // Styles baked for the subject; empty means the subject has no image today.
   styles: string[];
+  // Styles held from an earlier day: they are in current.json (not in the day's manifest).
+  olderStyles?: string[];
 }
 
 export interface MockArchiveSpec {
@@ -50,17 +52,25 @@ const category = (
 // --- category end ---
 
 // --- subject start ---
-const subject = (id: string, title: string, styles: string[] = ["classic", "kawaii"]) => ({
+const subject = (
+  id: string,
+  title: string,
+  styles: string[] = ["classic", "kawaii"],
+  olderStyles: string[] = []
+) => ({
   id,
   title,
   description: `${title} in clean line art.`,
   keywords: [title.split(" ")[0].toLowerCase()],
   styles,
+  olderStyles,
 });
 // --- subject end ---
 
 /**
- * The default day: 3 categories, a few items each, one item without an image.
+ * The default day: 3 categories, a few items each, one item without an image (it is
+ * not in current.json, so it has no card). window-cat and moon-unicorn also hold one
+ * style from an earlier day.
  * The array order is not the display order; the `order` field is.
  */
 export const defaultSpec: MockArchiveSpec = {
@@ -72,12 +82,12 @@ export const defaultSpec: MockArchiveSpec = {
   subjects: {
     animals_pets: [
       subject("sunny-puppy", "Sunny Puppy"),
-      subject("window-cat", "Window Cat"),
+      subject("window-cat", "Window Cat", ["classic", "kawaii"], ["doodle"]),
       subject("bouncy-bunny", "Bouncy Bunny", ["classic"]),
       subject("shy-turtle", "Shy Turtle", []),
     ],
     fantasy_unicorns: [
-      subject("moon-unicorn", "Moon Unicorn"),
+      subject("moon-unicorn", "Moon Unicorn", ["classic", "kawaii"], ["mosaic"]),
       subject("little-dragon", "Little Dragon"),
     ],
     dinosaurs: [subject("tiny-trex", "Tiny Rex"), subject("volcano-day", "Volcano Day")],
@@ -108,6 +118,63 @@ function slotRows(spec: MockArchiveSpec) {
   return rows;
 }
 // --- slotRows end ---
+
+// --- olderDate start ---
+/** The last day of the month before `month`: the day the older styles were baked. */
+function olderDate(month: string) {
+  const [year, mon] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, mon - 1, 0)).toISOString().slice(0, 10);
+}
+// --- olderDate end ---
+
+// --- imageHost start ---
+function imageHost(date: string) {
+  return `https://colorverse-archive-${date.slice(0, 7)}.pages.dev`;
+}
+// --- imageHost end ---
+
+// --- buildCurrent start ---
+/** current.json: the newest image of every (subject, style) pair, with the model text. */
+function buildCurrent(month: string, spec: MockArchiveSpec) {
+  const latest = `${month}-01`;
+  const older = olderDate(month);
+  const images: Record<string, unknown> = {};
+  const text: Record<string, Record<string, unknown>> = {};
+  for (const [group, subjects] of Object.entries(spec.subjects)) {
+    for (const item of subjects) {
+      const pairs = [
+        ...item.styles.map(style => ({ style, date: latest })),
+        ...(item.olderStyles ?? []).map(style => ({ style, date: older })),
+      ];
+      for (const { style, date } of pairs) {
+        const key = `${group}/${item.id}__${style}`;
+        images[key] = {
+          group,
+          subjectId: item.id,
+          style,
+          date,
+          url: `${imageHost(date)}/${date}/${key}.webp`,
+        };
+      }
+      text[group] = text[group] ?? {};
+      text[group][item.id] = {
+        title: item.title,
+        description: item.description,
+        keywords: item.keywords,
+        source: "model",
+        date: latest,
+      };
+    }
+  }
+  return {
+    version: 1,
+    latestDate: latest,
+    imageCount: Object.keys(images).length,
+    images,
+    text,
+  };
+}
+// --- buildCurrent end ---
 
 // --- buildArchive start ---
 /** The files of the archive for one month: its first day is the day with content. */
@@ -148,7 +215,7 @@ export function buildArchive(month: string, spec: MockArchiveSpec = defaultSpec)
     { path: `${date}/catalog.json`, bytes: 1 },
     ...slots.map(row => ({ path: `${date}/${row.file}`, bytes: 1 })),
   ];
-  return { date, index: { files }, manifest, catalog };
+  return { date, index: { files }, manifest, catalog, current: buildCurrent(month, spec) };
 }
 // --- buildArchive end ---
 
