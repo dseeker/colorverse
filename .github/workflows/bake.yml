@@ -44,7 +44,9 @@ jobs:
         id: day
         run: |
           D="${{ inputs.date }}"
-          [ -n "$D" ] || D=$(date -u -d yesterday +%F)
+          # Before noon UTC publish yesterday (its bake is complete); after noon publish today.
+          # GitHub runs scheduled jobs late, so a 00:23 job can run in the afternoon.
+          [ -n "$D" ] || { if [ "$(date -u +%H)" -lt 12 ]; then D=$(date -u -d yesterday +%F); else D=$(date -u +%F); fi; }
           M=${D:0:7}
           echo "date=$D" >> "$GITHUB_OUTPUT"
           echo "month=$M" >> "$GITHUB_OUTPUT"
