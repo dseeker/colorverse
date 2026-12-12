@@ -374,7 +374,7 @@ export async function attemptSlot(env, state, day, slot) {
     state.consecutiveFailures = (state.consecutiveFailures ?? 0) + 1;
     console.error(`[bake] ${day} ${key} failed: ${err.message}`);
     current.lastError = String(err.message).slice(0, 200);
-    if (/quota|429|exceed/i.test(err.message)) {
+    if (/quota|429|exceed|allocation|\b4006\b/i.test(err.message)) {
       current.status = "absent";
       current.reason = "quota";
     } else if (current.attempts >= maxAttemptsForTier(slot.tier)) {

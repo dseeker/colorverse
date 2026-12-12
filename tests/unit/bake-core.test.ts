@@ -331,8 +331,8 @@ describe("text batches and text cap (section 7)", () => {
 
   it("refuses a text call that would cross the 400 cap", () => {
     expect(canSpendText(0)).toBe(true);
-    expect(canSpendText(314)).toBe(true);
-    expect(canSpendText(315)).toBe(false);
+    expect(canSpendText(304)).toBe(true);
+    expect(canSpendText(305)).toBe(false);
   });
 });
 

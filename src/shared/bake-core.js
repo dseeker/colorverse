@@ -386,7 +386,7 @@ export function textBatches() {
  * under the cap (section 7: 86 neurons per call, 400 total).
  */
 // --- canSpendText start ---
-export function canSpendText(textSpent, estimate = 86, cap = TEXT_CAP_NEURONS) {
+export function canSpendText(textSpent, estimate = 96, cap = TEXT_CAP_NEURONS) {
   return textSpent + estimate <= cap;
 }
 // --- canSpendText end ---
