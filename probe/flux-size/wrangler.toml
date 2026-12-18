@@ -1,7 +1,0 @@
-name = "colorverse-flux-size-probe"
-main = "src/index.js"
-compatibility_date = "2024-01-01"
-
-# Temporary probe: one flux-2-klein-4b call per requested size. Deleted by the workflow after the run.
-[ai]
-binding = "AI"
