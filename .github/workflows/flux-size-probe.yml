@@ -1,0 +1,66 @@
+name: Flux size probe (temporary)
+
+on:
+  push:
+    branches: [claude/happy-cerf-yl0zcb]
+    paths:
+      - 'probe/flux-size/**'
+      - '.github/workflows/flux-size-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Deploy the probe Worker (separate from the bake Worker)
+        working-directory: probe/flux-size
+        run: |
+          npx --yes wrangler@4 deploy 2>&1 | tee deploy.log
+          URL=$(grep -oE 'https://colorverse-flux-size-probe[^ ]*' deploy.log | head -1)
+          echo "PROBE_URL=$URL" >> "$GITHUB_ENV"
+
+      - name: Neurons before the probe call
+        working-directory: probe/flux-size
+        run: |
+          bash neurons.sh | tee before.txt
+          echo "before: $(cat before.txt)"
+
+      - name: Let the new Worker route settle
+        run: sleep 30
+
+      - name: One 1024 px call
+        run: |
+          curl -s -w "\nHTTP %{http_code}\n" --max-time 600 "$PROBE_URL/?size=1024" | tee probe-1024.json
+
+      - name: Wait for analytics and read the delta
+        working-directory: probe/flux-size
+        run: |
+          read -r C0 N0 < before.txt
+          for i in $(seq 1 150); do
+            read -r C1 N1 < <(bash neurons.sh)
+            echo "poll $i: calls $C0 -> $C1, neurons $N0 -> $N1"
+            if [ "$C1" -ge $((C0 + 1)) ]; then break; fi
+            sleep 60
+          done
+          echo "delta calls: $((C1 - C0))"
+          echo "delta neurons: $(awk "BEGIN{print $N1 - $N0}")"
+
+      - name: Remove the probe Worker
+        if: always()
+        working-directory: probe/flux-size
+        run: npx --yes wrangler@4 delete --name colorverse-flux-size-probe --force || true
