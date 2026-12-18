@@ -13,8 +13,8 @@
  */
 import {
   CONFIG_VERSION,
+  GENERATE_SIZE,
   IMAGE_CALLS,
-  IMAGE_SIZE,
   NEURONS_PER_IMAGE,
   TEXT_CALL_NEURONS,
   USABLE_NEURONS,
@@ -231,8 +231,8 @@ export function jpegSize(bytes) {
 export async function generateImage(env, prompt) {
   const { body, contentType } = buildMultipart({
     prompt,
-    width: String(IMAGE_SIZE),
-    height: String(IMAGE_SIZE),
+    width: String(GENERATE_SIZE),
+    height: String(GENERATE_SIZE),
   });
   const response = await env.AI.run(CF_AI_MODEL, { multipart: { body, contentType } });
   if (!response?.image) {

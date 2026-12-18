@@ -6,8 +6,8 @@
  * rebuilt from (day, CONFIG_VERSION) alone.
  *
  * Budget: 10,000 free Workers AI neurons/day, 5% reserve kept back. Measured cost
- * is about 104 neurons per flux-2-klein-4b image (512x512 is billed like a larger
- * size) and about 72 per text call, so a day bakes 80 images from a fixed 14-day
+ * is about 104 neurons per flux-2-klein-4b image (a single 1024x1024 call measured
+ * 104 too) and about 72 per text call, so a day bakes 80 images from a fixed 14-day
  * rolling schedule (planRollingDay) and makes one text call (two at most).
  */
 
@@ -20,7 +20,9 @@ export const TEXT_CALL_NEURONS = 72;
 export const TEXT_MAX_CALLS_PER_DAY = 2;
 export const TEXT_CAP_NEURONS = TEXT_CALL_NEURONS * TEXT_MAX_CALLS_PER_DAY; // 144
 export const NEURONS_PER_IMAGE = 104;
+// Size the archive is resized to (scripts/bake-pull.js); generation runs at GENERATE_SIZE.
 export const IMAGE_SIZE = 512;
+export const GENERATE_SIZE = 1024;
 // Image slots per day of the rolling schedule (80 x 104 + 72 = 8,392 neurons).
 export const ROLLING_CYCLE_DAYS = 14;
 export const IMAGE_CALLS = 80;
