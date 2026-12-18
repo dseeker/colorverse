@@ -1,6 +1,11 @@
 name: Flux size probe (temporary)
 
 on:
+  push:
+    branches: [claude/happy-cerf-yl0zcb]
+    paths:
+      - 'probe/flux-size/**'
+      - '.github/workflows/flux-size-probe.yml'
   workflow_dispatch:
 
 permissions:
