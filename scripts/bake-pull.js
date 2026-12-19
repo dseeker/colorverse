@@ -15,6 +15,7 @@ import sharp from "sharp";
 import {
   planRollingDay,
   CONFIG_VERSION,
+  THUMB_SIZE,
   GROUPS,
   SEASONAL_GROUP,
 } from "../src/shared/bake-config.js";
@@ -38,6 +39,16 @@ export async function toWebp(jpegBytes) {
 }
 // --- toWebp end ---
 
+// --- toThumb start ---
+export async function toThumb(jpegBytes) {
+  return sharp(jpegBytes)
+    .resize(THUMB_SIZE, THUMB_SIZE, { fit: "cover" })
+    .grayscale()
+    .webp({ quality: 78 })
+    .toBuffer();
+}
+// --- toThumb end ---
+
 // --- countStatuses start ---
 export function countStatuses(rows) {
   const ok = rows.filter(row => row.status === "ok").length;
@@ -59,6 +70,7 @@ export function buildManifest(state, day) {
       tier: slot.tier,
       status: ok ? "ok" : "absent",
       file: ok ? `${key}.webp` : null,
+      thumb: ok ? `${key}.thumb.webp` : null,
       attempts: row?.attempts ?? 0,
       reason: ok ? null : (row?.reason ?? "unsettled"),
     };
@@ -79,6 +91,7 @@ export function buildManifest(state, day) {
         tier: 0,
         status: "ok",
         file: `${key}.webp`,
+        thumb: `${key}.thumb.webp`,
         attempts: state.slots[key]?.attempts ?? 0,
         reason: null,
       };
@@ -143,13 +156,15 @@ export async function pullImage(fetchImpl, base, day, row, outDir) {
   if (!res.ok) {
     row.status = "absent";
     row.file = null;
+    row.thumb = null;
     row.reason = "missing-stage";
     return;
   }
-  const webp = await toWebp(Buffer.from(await res.arrayBuffer()));
+  const jpeg = Buffer.from(await res.arrayBuffer());
   const target = path.join(outDir, row.file);
   await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.writeFile(target, webp);
+  await fs.writeFile(target, await toWebp(jpeg));
+  await fs.writeFile(path.join(outDir, row.thumb), await toThumb(jpeg));
 }
 // --- pullImage end ---
 

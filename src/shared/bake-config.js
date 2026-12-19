@@ -23,6 +23,8 @@ export const NEURONS_PER_IMAGE = 104;
 // Size the archive is resized to (scripts/bake-pull.js); generation runs at GENERATE_SIZE.
 export const IMAGE_SIZE = 512;
 export const GENERATE_SIZE = 1024;
+// Listing thumbnail size (scripts/bake-pull.js writes it next to the full image).
+export const THUMB_SIZE = 512;
 // Image slots per day of the rolling schedule (80 x 104 + 72 = 8,392 neurons).
 export const ROLLING_CYCLE_DAYS = 14;
 export const IMAGE_CALLS = 80;

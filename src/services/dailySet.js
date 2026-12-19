@@ -290,7 +290,14 @@ export function resolveItemImage({ days, groupKey, subjectId, selection }) {
     style,
     siblings: [], // no L4: an item with no image shows the empty placeholder, not another subject
   });
-  return { style, locked: false, url: result.url, level: result.level, tag: result.tag };
+  return {
+    style,
+    locked: false,
+    url: result.url,
+    thumbUrl: result.thumbUrl,
+    level: result.level,
+    tag: result.tag,
+  };
 }
 // --- resolveItemImage end ---
 
@@ -361,6 +368,7 @@ export function resolveCardImage({ days, groupKey, subjectId, selection, overrid
     options,
     locked: false,
     url: result.url,
+    thumbUrl: result.thumbUrl,
     level: result.level,
     tag: result.tag,
     date: result.date ?? null,

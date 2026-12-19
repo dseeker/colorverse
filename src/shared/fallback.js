@@ -37,6 +37,17 @@ export function slotUrl(day, row) {
 }
 // --- slotUrl end ---
 
+// --- thumbUrlOf start ---
+// The listing thumbnail of a row: its own thumbUrl (current.json) or its thumb file in the
+// day folder. Null for a day baked before thumbnails; the caller then uses the full url.
+export function thumbUrlOf(day, row) {
+  if (typeof row.thumbUrl === "string") {
+    return row.thumbUrl;
+  }
+  return typeof row.thumb === "string" ? `${day.base}/${day.date}/${row.thumb}` : null;
+}
+// --- thumbUrlOf end ---
+
 /**
  * Resolve the image to show. `days` is newest first; each has
  * { date, base, manifest } where manifest is the parsed manifest.json.
@@ -58,6 +69,7 @@ export function resolveSlot({
     return {
       level: 1,
       url: slotUrl(today, exact),
+      thumbUrl: thumbUrlOf(today, exact),
       tag: null,
       day: today.date,
       date: exact.date ?? null,
@@ -69,6 +81,7 @@ export function resolveSlot({
     return {
       level: 2,
       url: slotUrl(today, otherStyle),
+      thumbUrl: thumbUrlOf(today, otherStyle),
       tag: `Shown in ${styleDisplayName(otherStyle.style ?? otherStyle.key.split("__").pop())}`,
       day: today.date,
       date: otherStyle.date ?? null,
@@ -82,6 +95,7 @@ export function resolveSlot({
       return {
         level: 3,
         url: slotUrl(day, row),
+        thumbUrl: thumbUrlOf(day, row),
         tag: `From ${formatDay(day.date)}'s set`,
         day: day.date,
       };
@@ -97,6 +111,7 @@ export function resolveSlot({
       return {
         level: 4,
         url: slotUrl(today, row),
+        thumbUrl: thumbUrlOf(today, row),
         tag: "Similar page",
         day: today.date,
         subjectId: other,
@@ -104,7 +119,13 @@ export function resolveSlot({
     }
   }
 
-  return { level: 5, url: placeholders[groupKey] ?? null, tag: "Sample page", day: null };
+  return {
+    level: 5,
+    url: placeholders[groupKey] ?? null,
+    thumbUrl: placeholders[groupKey] ?? null,
+    tag: "Sample page",
+    day: null,
+  };
 }
 // --- resolveSlot end ---
 

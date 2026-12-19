@@ -1343,7 +1343,7 @@ function applyArchiveCardImage(img, info, direct) {
   if (!img || !info?.url) {
     return;
   }
-  img.setAttribute("data-src", info.url);
+  img.setAttribute("data-src", info.thumbUrl ?? info.url);
   img.title = info.tag || "";
   if (!direct) {
     return;
@@ -1354,7 +1354,7 @@ function applyArchiveCardImage(img, info, direct) {
     );
   }
   img.classList.remove("error");
-  img.src = info.url;
+  img.src = info.thumbUrl ?? info.url;
   const indicator = img.parentNode?.querySelector(".image-loading-indicator");
   if (indicator) {
     indicator.style.display = "none";
@@ -1426,8 +1426,9 @@ function getImageUrl(prompt, params = {}) {
       return LOCKED_IMAGE_URL;
     }
     if (archived?.url) {
-      imageUrlCache.set(cacheKey, archived.url);
-      return archived.url;
+      const listUrl = archived.thumbUrl ?? archived.url;
+      imageUrlCache.set(cacheKey, listUrl);
+      return listUrl;
     }
     return PLACEHOLDER_IMAGE;
   } catch (error) {
@@ -2280,6 +2281,7 @@ function renderCategory(categoryData, categoryKey, currentPage = 1, sortBy = "po
     // Archive items: the image and the style select come from the same baked subject
     const archiveCard = item.archive ? archiveCardInfo(categoryKey, itemKey) : null;
     const thumbnailUrl =
+      archiveCard?.thumbUrl ??
       archiveCard?.url ??
       getImageUrl(item.description, {
         itemKey: itemKey,

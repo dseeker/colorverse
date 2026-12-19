@@ -184,6 +184,7 @@ export function buildCurrent(days, previous = null) {
         style: row.style,
         date: day.date,
         url: `${archiveBase(day.date)}/${day.date}/${row.file}`,
+        thumbUrl: row.thumb ? `${archiveBase(day.date)}/${day.date}/${row.thumb}` : null,
       };
     }
     for (const [group, subjects] of Object.entries(day.catalog?.groups ?? {})) {

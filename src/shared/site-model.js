@@ -108,6 +108,7 @@ export function rollingManifest(current) {
         status: "ok",
         file: null,
         url: image.url,
+        thumbUrl: image.thumbUrl ?? null,
         date: image.date,
       });
     }

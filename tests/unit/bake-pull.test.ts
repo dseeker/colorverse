@@ -107,6 +107,10 @@ describe("pullDay", () => {
         Math.round(stats.channels[0].mean),
         Math.round(stats.channels[0].mean),
       ]);
+      const thumb = await sharp(path.join(outDir, `${slotKey(slot)}.thumb.webp`)).metadata();
+      expect(thumb.format).toBe("webp");
+      expect(thumb.width).toBe(512);
+      expect(thumb.height).toBe(512);
     }
 
     const manifest = JSON.parse(await fs.readFile(path.join(outDir, "manifest.json"), "utf8"));
