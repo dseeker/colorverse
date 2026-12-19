@@ -33,7 +33,7 @@ afterEach(async () => {
 
 // --- jpegFixture start ---
 async function jpegFixture() {
-  return sharp({ create: { width: 512, height: 512, channels: 3, background: "#ffffff" } })
+  return sharp({ create: { width: 1024, height: 1024, channels: 3, background: "#ffffff" } })
     .jpeg()
     .toBuffer();
 }
@@ -51,7 +51,7 @@ function stateWithOk(okCount: number) {
     slots: {},
   };
   slots.slice(0, okCount).forEach(slot => {
-    state.slots[slotKey(slot)] = { status: "ok", attempts: 1, width: 512, height: 512 };
+    state.slots[slotKey(slot)] = { status: "ok", attempts: 1, width: 1024, height: 1024 };
   });
   return state;
 }
@@ -79,7 +79,7 @@ describe("buildManifest", () => {
 });
 
 describe("pullDay", () => {
-  it("writes 512 px grayscale WebP files, manifest.json and catalog.json", async () => {
+  it("writes 1024 px grayscale WebP files, manifest.json and catalog.json", async () => {
     const jpeg = await jpegFixture();
     const state = stateWithOk(2);
     const outDir = path.join(tmp, "archive", DAY);
@@ -99,8 +99,8 @@ describe("pullDay", () => {
     for (const slot of [first, second]) {
       const meta = await sharp(path.join(outDir, `${slotKey(slot)}.webp`)).metadata();
       expect(meta.format).toBe("webp");
-      expect(meta.width).toBe(512);
-      expect(meta.height).toBe(512);
+      expect(meta.width).toBe(1024);
+      expect(meta.height).toBe(1024);
       const stats = await sharp(path.join(outDir, `${slotKey(slot)}.webp`)).stats();
       expect(stats.channels.slice(0, 3).map(c => Math.round(c.mean))).toEqual([
         Math.round(stats.channels[0].mean),

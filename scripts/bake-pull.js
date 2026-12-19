@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Pulls one day's staged bake from the image-proxy Worker (GET /bake/status and
- * GET /bake/file) and writes the archive day folder: 512 px grayscale WebP
- * images, manifest.json and catalog.json. Staged JPEGs expire after 3 days, so
+ * GET /bake/file) and writes the archive day folder: grayscale WebP images at
+ * the generated size (no resize), manifest.json and catalog.json. Staged JPEGs
+ * expire after 3 days, so
  * the pull has to run before then.
  *
  * Usage: node scripts/bake-pull.js --date YYYY-MM-DD --out archive/YYYY-MM/YYYY-MM-DD
@@ -14,7 +15,6 @@ import sharp from "sharp";
 import {
   planRollingDay,
   CONFIG_VERSION,
-  IMAGE_SIZE,
   GROUPS,
   SEASONAL_GROUP,
 } from "../src/shared/bake-config.js";
@@ -34,11 +34,7 @@ export function yesterdayUtc(now = new Date()) {
 
 // --- toWebp start ---
 export async function toWebp(jpegBytes) {
-  return sharp(jpegBytes)
-    .resize(IMAGE_SIZE, IMAGE_SIZE, { fit: "cover" })
-    .grayscale()
-    .webp({ quality: 82 })
-    .toBuffer();
+  return sharp(jpegBytes).grayscale().webp({ quality: 82 }).toBuffer();
 }
 // --- toWebp end ---
 
