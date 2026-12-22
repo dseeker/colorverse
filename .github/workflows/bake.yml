@@ -98,7 +98,7 @@ jobs:
           curl -s "$BASE/manifest.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const m=JSON.parse(s);const ok=m.slots.filter(x=>x.status==="ok").length;console.log("ok slots:",ok,"of",m.slots.length);if(ok===0){process.exit(1)}})'
 
       - name: Write day state and commit (keeps the schedule alive)
-        if: always()
+        if: always() && steps.day.outputs.skip != 'true'
         env:
           D: ${{ steps.day.outputs.date }}
         run: |

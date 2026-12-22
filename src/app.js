@@ -1343,7 +1343,13 @@ function applyArchiveCardImage(img, info, direct) {
   if (!img || !info?.url) {
     return;
   }
-  img.setAttribute("data-src", info.thumbUrl ?? info.url);
+  // The item page's image (also printed and saved) is the full file; cards use the thumbnail.
+  const isItemPage = img.id === "coloring-image";
+  const src = isItemPage ? info.url : (info.thumbUrl ?? info.url);
+  img.setAttribute("data-src", src);
+  if (isItemPage) {
+    document.querySelector(".actions-panel a[download]")?.setAttribute("href", info.url);
+  }
   img.title = info.tag || "";
   if (!direct) {
     return;
@@ -1354,7 +1360,7 @@ function applyArchiveCardImage(img, info, direct) {
     );
   }
   img.classList.remove("error");
-  img.src = info.thumbUrl ?? info.url;
+  img.src = src;
   const indicator = img.parentNode?.querySelector(".image-loading-indicator");
   if (indicator) {
     indicator.style.display = "none";
@@ -1377,12 +1383,6 @@ function onArchiveCardStyleChange(select) {
   applyArchiveCardImage(img, info, true);
   if (card) {
     updateNewTodayBadge(card, info);
-  }
-  if (!card && info.url) {
-    const download = document.querySelector(".actions-panel a[download]");
-    if (download) {
-      download.setAttribute("href", info.url);
-    }
   }
 }
 // --- onArchiveCardStyleChange end ---
@@ -1416,6 +1416,7 @@ function getImageUrl(prompt, params = {}) {
       itemKey: params.itemKey ?? "",
       style: currentColoringStyle,
       archive: archiveDays ? archiveDays[0].date : "",
+      full: params.full === true,
     });
     if (imageUrlCache.has(cacheKey)) {
       return imageUrlCache.get(cacheKey);
@@ -1426,7 +1427,7 @@ function getImageUrl(prompt, params = {}) {
       return LOCKED_IMAGE_URL;
     }
     if (archived?.url) {
-      const listUrl = archived.thumbUrl ?? archived.url;
+      const listUrl = params.full ? archived.url : (archived.thumbUrl ?? archived.url);
       imageUrlCache.set(cacheKey, listUrl);
       return listUrl;
     }
@@ -2031,7 +2032,11 @@ function renderDailyPickPage(dailyPick) {
   }
   const categoryKey = dailyPick.categoryKey;
   const seed = getDeterministicSeed(categoryKey, dailyPick.itemKey);
-  const imageUrl = getImageUrl(pickItem.description, { itemKey: dailyPick.itemKey, seed });
+  const imageUrl = getImageUrl(pickItem.description, {
+    itemKey: dailyPick.itemKey,
+    seed,
+    full: true,
+  });
   const escPickTitle = escapeHtml(pickItem.title);
   const escPickDesc = escapeHtml(pickItem.description);
   const escCategoryTitle = escapeHtml(category.title);
@@ -2472,7 +2477,11 @@ function renderItem(itemData, categoryKey, itemKey) {
 
   // The image and the style select come from the same card logic. An item with no
   // image in the day shows the empty placeholder.
-  const generationParams = { itemKey: itemKey, seed: getDeterministicSeed(categoryKey, itemKey) };
+  const generationParams = {
+    itemKey: itemKey,
+    seed: getDeterministicSeed(categoryKey, itemKey),
+    full: true,
+  };
   let imageUrl = getImageUrl(itemData.description, generationParams);
   const archiveCard = itemData.archive ? archiveCardInfo(categoryKey, itemKey) : null;
   if (archiveCard?.url) {
@@ -3536,6 +3545,7 @@ function updateSEO({ type, categoryKey, category, item, itemKey, title, descript
         image = getImageUrl(item.description, {
           itemKey: itemKey,
           seed: getDeterministicSeed(categoryKey, itemKey),
+          full: true,
         });
       } catch (_) {
         image = null;
