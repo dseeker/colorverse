@@ -249,7 +249,12 @@ export async function callText(env, batch, promptOptions = {}) {
     { role: "system", content: textSystemPrompt() },
     { role: "user", content: textUserPrompt(batch, promptOptions) },
   ];
-  const result = await env.AI.run(BAKE_TEXT_MODEL, { messages, max_tokens: 4000 });
+  // Thinking is on by default and can use up max_tokens before any JSON is written.
+  const result = await env.AI.run(BAKE_TEXT_MODEL, {
+    messages,
+    max_tokens: 4000,
+    chat_template_kwargs: { enable_thinking: false },
+  });
   return result?.response ?? result?.choices?.[0]?.message?.content ?? "";
 }
 // --- callText end ---
