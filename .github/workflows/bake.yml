@@ -15,6 +15,12 @@ on:
         description: "Archive day to pull (YYYY-MM-DD), default yesterday UTC"
         required: false
         default: ""
+      provider:
+        description: "Image provider (empty = repo variable BAKE_IMAGE_PROVIDER, else cloudflare)"
+        type: choice
+        required: false
+        default: ""
+        options: ["", "cloudflare", "relay"]
 
 concurrency:
   group: bake
@@ -30,6 +36,8 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # "relay" switches the image source to scripts/bake-relay.js; anything else pulls from the Worker.
+      BAKE_PROVIDER: ${{ inputs.provider || vars.BAKE_IMAGE_PROVIDER || 'cloudflare' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -44,7 +52,9 @@ jobs:
         id: day
         run: |
           D="${{ inputs.date }}"
-          [ -n "$D" ] || D=$(date -u -d yesterday +%F)
+          # Before noon UTC publish yesterday (its bake is complete); after noon publish today.
+          # GitHub runs scheduled jobs late, so a 00:23 job can run in the afternoon.
+          [ -n "$D" ] || { if [ "$(date -u +%H)" -lt 12 ]; then D=$(date -u -d yesterday +%F); else D=$(date -u +%F); fi; }
           M=${D:0:7}
           echo "date=$D" >> "$GITHUB_OUTPUT"
           echo "month=$M" >> "$GITHUB_OUTPUT"
@@ -65,13 +75,40 @@ jobs:
 
       - name: Sync missing month files from the live project (cache miss)
         if: steps.day.outputs.skip == 'false'
-        # First publish of a month has no live project yet; the pull below still runs.
-        continue-on-error: true
+        # A month with no live project yet is a no-op; any other error stops the job before deploy.
         run: node scripts/archive.js sync --dir "archive/${{ steps.day.outputs.month }}" --base "https://colorverse-archive-${{ steps.day.outputs.month }}.pages.dev"
 
       - name: Pull the day from the Worker
-        if: steps.day.outputs.skip == 'false'
+        if: steps.day.outputs.skip == 'false' && env.BAKE_PROVIDER != 'relay'
+        shell: bash # pipefail: a failed pull must not be hidden by tee
         run: node scripts/bake-pull.js --date "${{ steps.day.outputs.date }}" --out "archive/${{ steps.day.outputs.month }}/${{ steps.day.outputs.date }}" | tee bake-result.json
+
+      # Relay only: pending job ids, so the resume run does not submit them again.
+      - name: Restore Relay job state
+        if: steps.day.outputs.skip == 'false' && env.BAKE_PROVIDER == 'relay'
+        uses: actions/cache/restore@v4
+        with:
+          path: .relay
+          key: relay-${{ steps.day.outputs.date }}-
+          restore-keys: |
+            relay-${{ steps.day.outputs.date }}-
+
+      - name: Render the day with Relay
+        if: steps.day.outputs.skip == 'false' && env.BAKE_PROVIDER == 'relay'
+        shell: bash
+        env:
+          RELAY_API_KEY: ${{ secrets.RELAY_API_KEY }}
+          RELAY_MODEL: ${{ vars.RELAY_MODEL }}
+          D: ${{ steps.day.outputs.date }}
+          M: ${{ steps.day.outputs.month }}
+        run: node scripts/bake-relay.js --date "$D" --out "archive/$M/$D" | tee bake-result.json
+
+      - name: Save Relay job state
+        if: always() && steps.day.outputs.skip == 'false' && env.BAKE_PROVIDER == 'relay'
+        uses: actions/cache/save@v4
+        with:
+          path: .relay
+          key: relay-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Index and deploy the month archive
         if: steps.day.outputs.skip == 'false'
@@ -79,8 +116,16 @@ jobs:
           M: ${{ steps.day.outputs.month }}
         run: |
           node scripts/archive.js index --dir "archive/$M"
+          node scripts/archive.js guard --dir "archive/$M" --base "https://colorverse-archive-$M.pages.dev"
           npx --yes wrangler@4 pages project create "colorverse-archive-$M" --production-branch main || echo "project exists or create failed; deploy will tell"
           npx --yes wrangler@4 pages deploy "archive/$M" --project-name "colorverse-archive-$M" --branch main --commit-dirty=true
+
+      - name: Save this month's archive (cache)
+        if: steps.day.outputs.skip == 'false'
+        uses: actions/cache/save@v4
+        with:
+          path: archive/${{ steps.day.outputs.month }}
+          key: archive-${{ steps.day.outputs.month }}-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify the public files
         if: steps.day.outputs.skip == 'false'
@@ -89,14 +134,20 @@ jobs:
           D: ${{ steps.day.outputs.date }}
         run: |
           BASE="https://colorverse-archive-$M.pages.dev/$D"
-          sleep 20
-          code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/manifest.json")
-          echo "manifest=$code"
+          # A new deployment can take a few minutes to answer: poll. A new month's host was
+          # looked up before it existed, so drop the cached "no such host" each time.
+          for i in $(seq 1 120); do
+            sleep 15
+            sudo resolvectl flush-caches 2>/dev/null || true
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/manifest.json" || true)
+            echo "manifest=$code"
+            [ "$code" = "200" ] && break
+          done
           test "$code" = "200"
           curl -s "$BASE/manifest.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const m=JSON.parse(s);const ok=m.slots.filter(x=>x.status==="ok").length;console.log("ok slots:",ok,"of",m.slots.length);if(ok===0){process.exit(1)}})'
 
       - name: Write day state and commit (keeps the schedule alive)
-        if: always()
+        if: always() && steps.day.outputs.skip != 'true'
         env:
           D: ${{ steps.day.outputs.date }}
         run: |

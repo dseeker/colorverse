@@ -7,7 +7,7 @@ class SEOManager {
   constructor() {
     this.siteName = "ColorVerse";
     this.siteUrl = "https://dseeker.github.io/colorverse";
-    this.defaultImage = `${this.siteUrl}/assets/og-image.jpg`;
+    this.defaultImage = null; // no share image asset exists
   }
 
   /**
@@ -236,7 +236,11 @@ class SEOManager {
         tag.setAttribute("property", property);
         document.head.appendChild(tag);
       }
-      tag.content = content;
+      if (content) {
+        tag.content = content;
+      } else {
+        tag.remove();
+      }
     });
   }
 
@@ -245,7 +249,7 @@ class SEOManager {
    */
   updateTwitterCardTags(title, description, image) {
     const twitterTags = {
-      "twitter:card": "summary_large_image",
+      "twitter:card": image ? "summary_large_image" : "summary",
       "twitter:title": title || this.siteName,
       "twitter:description": description,
       "twitter:image": image || this.defaultImage,
@@ -259,7 +263,11 @@ class SEOManager {
         tag.name = name;
         document.head.appendChild(tag);
       }
-      tag.content = content;
+      if (content) {
+        tag.content = content;
+      } else {
+        tag.remove();
+      }
     });
   }
 

@@ -10,7 +10,12 @@ import {
   yesterdayUtc,
   parseArgs,
 } from "../../scripts/bake-pull.js";
-import { planDay, IMAGE_CALLS, GROUPS, SEASONAL_GROUP } from "../../src/shared/bake-config.js";
+import {
+  planRollingDay,
+  IMAGE_CALLS,
+  GROUPS,
+  SEASONAL_GROUP,
+} from "../../src/shared/bake-config.js";
 import { orderSlots, slotKey } from "../../src/shared/bake-core.js";
 
 const DAY = "2026-12-08";
@@ -28,7 +33,7 @@ afterEach(async () => {
 
 // --- jpegFixture start ---
 async function jpegFixture() {
-  return sharp({ create: { width: 512, height: 512, channels: 3, background: "#ffffff" } })
+  return sharp({ create: { width: 1024, height: 1024, channels: 3, background: "#ffffff" } })
     .jpeg()
     .toBuffer();
 }
@@ -36,7 +41,7 @@ async function jpegFixture() {
 
 // --- stateWithOk start ---
 function stateWithOk(okCount: number) {
-  const slots = orderSlots(planDay(DAY));
+  const slots = orderSlots(planRollingDay(DAY));
   const state: any = {
     day: DAY,
     complete: false,
@@ -46,7 +51,7 @@ function stateWithOk(okCount: number) {
     slots: {},
   };
   slots.slice(0, okCount).forEach(slot => {
-    state.slots[slotKey(slot)] = { status: "ok", attempts: 1, width: 512, height: 512 };
+    state.slots[slotKey(slot)] = { status: "ok", attempts: 1, width: 1024, height: 1024 };
   });
   return state;
 }
@@ -56,7 +61,7 @@ describe("buildManifest", () => {
   it("lists every planned slot in order, with ok rows carrying a file", () => {
     const state = stateWithOk(1);
     const manifest = buildManifest(state, DAY);
-    const planned = orderSlots(planDay(DAY));
+    const planned = orderSlots(planRollingDay(DAY));
     expect(manifest.slots).toHaveLength(planned.length);
     expect(manifest.slots).toHaveLength(IMAGE_CALLS);
     expect(manifest.slots[0]).toMatchObject({ status: "ok", file: `${slotKey(planned[0])}.webp` });
@@ -66,7 +71,7 @@ describe("buildManifest", () => {
 
   it("keeps the Worker's absent reason when one is recorded", () => {
     const state: any = stateWithOk(0);
-    const [first] = orderSlots(planDay(DAY));
+    const [first] = orderSlots(planRollingDay(DAY));
     state.slots[slotKey(first)] = { status: "absent", attempts: 0, reason: "budget" };
     const manifest = buildManifest(state, DAY);
     expect(manifest.slots[0]).toMatchObject({ status: "absent", reason: "budget" });
@@ -74,7 +79,7 @@ describe("buildManifest", () => {
 });
 
 describe("pullDay", () => {
-  it("writes 512 px grayscale WebP files, manifest.json and catalog.json", async () => {
+  it("writes 1024 px grayscale WebP files, manifest.json and catalog.json", async () => {
     const jpeg = await jpegFixture();
     const state = stateWithOk(2);
     const outDir = path.join(tmp, "archive", DAY);
@@ -90,18 +95,22 @@ describe("pullDay", () => {
     const summary = await pullDay({ base: BASE, day: DAY, outDir, fetchImpl: fetchImpl as any });
     expect(summary.counts).toEqual({ ok: 2, absent: IMAGE_CALLS - 2 });
 
-    const [first, second] = orderSlots(planDay(DAY));
+    const [first, second] = orderSlots(planRollingDay(DAY));
     for (const slot of [first, second]) {
       const meta = await sharp(path.join(outDir, `${slotKey(slot)}.webp`)).metadata();
       expect(meta.format).toBe("webp");
-      expect(meta.width).toBe(512);
-      expect(meta.height).toBe(512);
+      expect(meta.width).toBe(1024);
+      expect(meta.height).toBe(1024);
       const stats = await sharp(path.join(outDir, `${slotKey(slot)}.webp`)).stats();
       expect(stats.channels.slice(0, 3).map(c => Math.round(c.mean))).toEqual([
         Math.round(stats.channels[0].mean),
         Math.round(stats.channels[0].mean),
         Math.round(stats.channels[0].mean),
       ]);
+      const thumb = await sharp(path.join(outDir, `${slotKey(slot)}.thumb.webp`)).metadata();
+      expect(thumb.format).toBe("webp");
+      expect(thumb.width).toBe(512);
+      expect(thumb.height).toBe(512);
     }
 
     const manifest = JSON.parse(await fs.readFile(path.join(outDir, "manifest.json"), "utf8"));
@@ -121,6 +130,29 @@ describe("pullDay", () => {
     });
   });
 
+  it("writes current.json beside the day folder with the day's ok images", async () => {
+    const jpeg = await jpegFixture();
+    const state = stateWithOk(2);
+    const outDir = path.join(tmp, "2026-12", DAY);
+    const fetchImpl = async (url: string) => {
+      if (url.includes("/bake/status")) return { ok: true, status: 200, json: async () => state };
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          jpeg.buffer.slice(jpeg.byteOffset, jpeg.byteOffset + jpeg.byteLength),
+      };
+    };
+    await pullDay({ base: BASE, day: DAY, outDir, fetchImpl: fetchImpl as any });
+    const current = JSON.parse(
+      await fs.readFile(path.join(tmp, "2026-12", "current.json"), "utf8")
+    );
+    expect(current.imageCount).toBe(2);
+    expect(current.latestDate).toBe(DAY);
+    const manifest = JSON.parse(await fs.readFile(path.join(outDir, "manifest.json"), "utf8"));
+    expect(manifest.schemaVersion).toBe(2);
+  });
+
   it("throws and writes nothing when the catalog is invalid", async () => {
     const state = stateWithOk(1);
     state.catalog = { a: { x: { title: "T", description: "D" } } };
@@ -135,7 +167,7 @@ describe("pullDay", () => {
   it("marks a row missing-stage when the Worker no longer has the file", async () => {
     const jpeg = await jpegFixture();
     const state = stateWithOk(2);
-    const [, second] = orderSlots(planDay(DAY));
+    const [, second] = orderSlots(planRollingDay(DAY));
     const fetchImpl = async (url: string) => {
       if (url.includes("/bake/status")) return { ok: true, status: 200, json: async () => state };
       if (url.includes(encodeURIComponent(slotKey(second)))) return { ok: false, status: 404 };

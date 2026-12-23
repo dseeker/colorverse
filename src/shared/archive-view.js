@@ -78,6 +78,13 @@ export function catalogUrl(date) {
 }
 // --- catalogUrl end ---
 
+// --- currentUrl start ---
+// The rolling index of the month: the newest image of every (subject, style) pair.
+export function currentUrl(date) {
+  return `${archiveBase(date)}/current.json`;
+}
+// --- currentUrl end ---
+
 // --- daysInIndex start ---
 // --- hasBakedPages start ---
 // A manifest counts only when at least one slot is ok; an empty set is not "the archive".

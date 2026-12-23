@@ -21,7 +21,7 @@ export const POLLINATIONS_CONFIG = {
 };
 
 // Gemini text model used by the content-api worker (catalog fallback and proxy
-// default). Keep in sync with the client list in src/modules/aiProviders.js.
+// default). The client list was removed with src/modules/aiProviders.js.
 // gemini-2.0-flash was shut down 2026-06-01; per
 // https://ai.google.dev/gemini-api/docs/deprecations (checked 2026-10-31) this
 // replacement has no announced shutdown date.

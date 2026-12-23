@@ -19,9 +19,10 @@ import {
   IMAGE_CALLS,
   IMAGE_SIZE,
   NEURONS_PER_IMAGE,
+  TEXT_CALL_NEURONS,
   GROUPS,
   SEASONAL_GROUP,
-  planDay,
+  planRollingDay,
   dayBudget,
 } from "../src/shared/bake-config.js";
 import {
@@ -41,7 +42,7 @@ export { textSystemPrompt, textUserPrompt } from "../src/shared/bake-core.js";
 
 const TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-2-klein-4b";
-const TEXT_CALL_ESTIMATE = 86;
+const TEXT_CALL_ESTIMATE = TEXT_CALL_NEURONS; // 72
 const CONCURRENCY = 4;
 
 // --- parseArgs start ---
@@ -183,7 +184,7 @@ export async function runPool(list, limit, worker) {
 
 // --- planOnly start ---
 export function planOnly(opts) {
-  const planned = planDay(opts.date);
+  const planned = planRollingDay(opts.date);
   const budget = dayBudget(planned);
   const ordered = orderSlots(planned);
   return {
@@ -212,7 +213,7 @@ export async function bakeLive(opts, env, fetchImpl = fetch) {
   const groupsText = {};
   const textFallbacks = [];
 
-  for (const batch of textBatches()) {
+  for (const batch of textBatches(opts.date)) {
     if (!canSpendText(textSpent, TEXT_CALL_ESTIMATE, dayPlan.textCap)) {
       textFallbacks.push(batch.map(g => g.key));
       continue;

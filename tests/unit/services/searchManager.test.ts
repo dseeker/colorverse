@@ -156,6 +156,22 @@ describe("SearchManager", () => {
     expect(searchManager.searchIndex[0]).toHaveProperty("category");
   });
 
+  it("builds the suggested terms from the indexed day, not from a fixed list", () => {
+    searchManager.buildSearchIndex({});
+    expect(searchManager.suggestedTerms()).toEqual([]);
+    searchManager.buildSearchIndex({
+      first: {
+        title: "First",
+        order: 0,
+        keywords: ["Alpha", "x"],
+        items: { one: { title: "Item One" } },
+      },
+      second: { title: "Second Title", order: 1, keywords: [], items: {} },
+    });
+    expect(searchManager.suggestedTerms()).toEqual(["alpha", "second title", "item one"]);
+    expect(searchManager.suggestedTerms(1)).toEqual(["alpha"]);
+  });
+
   it("should find items matching a single search term", () => {
     searchManager.buildSearchIndex(testCategories);
 

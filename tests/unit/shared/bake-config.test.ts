@@ -2,6 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   GROUPS,
   SEASONAL_GROUP,
+  CONFIG_VERSION,
+  TEXT_CALL_NEURONS,
+  planRollingDay,
+  cycleDayOf,
+  textGroupForDay,
   IMAGE_CALLS,
   USABLE_NEURONS,
   TEXT_CAP_NEURONS,
@@ -32,19 +37,118 @@ const LINE_STYLES = [
   "architectural",
 ];
 
-describe("bake-config budget (V9, V10)", () => {
-  it("5% reserve gives 349 image calls and fits the usable line", () => {
+describe("bake-config budget (rolling plan)", () => {
+  it("measures 104 neurons per image and 72 per text call, 80 images a day", () => {
+    expect(NEURONS_PER_IMAGE).toBe(104);
+    expect(TEXT_CALL_NEURONS).toBe(72);
+    expect(TEXT_CAP_NEURONS).toBe(144);
+    expect(IMAGE_CALLS).toBe(80);
+    expect(CONFIG_VERSION).toBe("v6");
     expect(USABLE_NEURONS).toBe(9500);
-    expect(IMAGE_CALLS).toBe(349);
-    expect(TEXT_CAP_NEURONS + IMAGE_CALLS * NEURONS_PER_IMAGE).toBeLessThanOrEqual(USABLE_NEURONS);
   });
 
-  it("a planned day spends 9,491.45 neurons and fits the line", () => {
-    const planned = planDay("2027-01-01");
-    const budget = dayBudget(planned);
-    expect(budget.plannedImages).toBe(349);
-    expect(budget.plannedNeurons).toBe(9491.45);
+  it("an 80-image day plus one text call is 8,392 neurons and fits the line", () => {
+    const budget = dayBudget(planRollingDay("2027-01-01"));
+    expect(budget.plannedImages).toBe(80);
+    expect(budget.plannedNeurons).toBe(8392);
+    expect(budget.plannedNeurons).toBeLessThanOrEqual(8500);
     expect(budget.fitsLine).toBe(true);
+  });
+});
+
+describe("planRollingDay (14-day cycle)", () => {
+  const FIRST = "2026-12-14"; // dayIndex 347, cycle day 5
+  const dateAt = (offset: number) =>
+    new Date(Date.UTC(2026, 0, 1) + (dayIndex(FIRST) + offset) * 86400000)
+      .toISOString()
+      .slice(0, 10);
+  const pairKey = (s: any) => `${s.group}/${s.subjectId}/${s.style === "" ? "classic" : s.style}`;
+  const cycle = Array.from({ length: 14 }, (_, i) => dateAt(i));
+
+  it("never plans more than 80 slots, every day within 8,500 neurons", () => {
+    for (const day of cycle) {
+      const planned = planRollingDay(day);
+      expect(planned.length).toBeLessThanOrEqual(80);
+      expect(new Set(planned.map(pairKey)).size).toBe(planned.length);
+      expect(dayBudget(planned).plannedNeurons).toBeLessThanOrEqual(8500);
+    }
+  });
+
+  it("covers all 1,100 pairs (1,000 non-classic, 100 classic) in 14 days", () => {
+    const seen = new Set<string>();
+    const primary = new Set<string>();
+    for (const day of cycle) {
+      for (const slot of planRollingDay(day)) {
+        seen.add(pairKey(slot));
+        if (!slot.spare) primary.add(pairKey(slot));
+      }
+    }
+    const classic = [...seen].filter(k => k.endsWith("/classic"));
+    expect(classic).toHaveLength(100);
+    expect(seen.size).toBe(1100);
+    // Without the spares each pair is planned exactly once: 1,100 slots.
+    expect(primary.size).toBe(1100);
+  });
+
+  it("is deterministic for a date", () => {
+    for (const day of cycle) {
+      expect(JSON.stringify(planRollingDay(day))).toBe(JSON.stringify(planRollingDay(day)));
+    }
+  });
+
+  it("bakes GROUPS[cycleDay] with its 10 non-classic styles on cycle days 0 to 11", () => {
+    for (let c = 0; c < 12; c += 1) {
+      const day = cycle.find(d => cycleDayOf(d) === c)!;
+      const planned = planRollingDay(day);
+      expect(planned).toHaveLength(80);
+      expect(new Set(planned.map(s => s.group))).toEqual(new Set([GROUPS[c].key]));
+      expect(planned.every(s => s.style !== "")).toBe(true);
+      expect(textGroupForDay(day)).toBe(GROUPS[c]);
+    }
+  });
+
+  it("bakes classic for groups 0 to 9 on cycle day 12", () => {
+    const day = cycle.find(d => cycleDayOf(d) === 12)!;
+    const planned = planRollingDay(day);
+    expect(planned).toHaveLength(80);
+    expect(planned.every(s => s.style === "" && s.tier === 1)).toBe(true);
+    expect(new Set(planned.map(s => s.group))).toEqual(
+      new Set(GROUPS.slice(0, 10).map(g => g.key))
+    );
+  });
+
+  it("bakes 16 classics, 44 seasonal and 20 spares on cycle day 13", () => {
+    const day = cycle.find(d => cycleDayOf(d) === 13)!;
+    const planned = planRollingDay(day);
+    expect(planned).toHaveLength(80);
+    expect(planned.filter(s => s.group === SEASONAL_GROUP.key)).toHaveLength(44);
+    expect(planned.filter(s => s.style === "" && s.group !== SEASONAL_GROUP.key)).toHaveLength(16);
+    expect(planned.filter(s => s.spare)).toHaveLength(20);
+    expect(textGroupForDay(day)).toBe(SEASONAL_GROUP);
+  });
+
+  it("re-bakes the given failed pairs first in the spare slots", () => {
+    const day = cycle.find(d => cycleDayOf(d) === 13)!;
+    const retryPairs = [
+      { group: "dinosaurs", subjectId: "trex", style: "doodle" },
+      { group: "space_tech", subjectId: "rocket", style: "" },
+    ];
+    const spares = planRollingDay(day, { retryPairs }).filter(s => s.spare);
+    expect(spares).toHaveLength(20);
+    expect(spares.slice(0, 2).map(pairKey)).toEqual([
+      "dinosaurs/trex/doodle",
+      "space_tech/rocket/classic",
+    ]);
+  });
+
+  it("returns the same pairs for the same cycle day 14 days apart, apart from spares", () => {
+    const a = planRollingDay(dateAt(0))
+      .filter(s => !s.spare)
+      .map(pairKey);
+    const b = planRollingDay(dateAt(14))
+      .filter(s => !s.spare)
+      .map(pairKey);
+    expect(b).toEqual(a);
   });
 });
 
@@ -279,8 +383,8 @@ describe("subject ids are stable (prompt rewrites must not touch them)", () => {
 describe("archive file ceiling (V11)", () => {
   it("a 31-day month stays under the Pages 20,000 file limit", () => {
     const monthFiles = 31 * filesForDay(IMAGE_CALLS);
-    expect(filesForDay(IMAGE_CALLS)).toBe(351);
-    expect(monthFiles).toBe(10881);
+    expect(filesForDay(IMAGE_CALLS)).toBe(82);
+    expect(monthFiles).toBe(2542);
     expect(monthFiles).toBeLessThanOrEqual(20000);
   });
 });
