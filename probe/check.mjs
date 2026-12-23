@@ -24,8 +24,7 @@ async function call(name, url, key, body, onOk) {
 const nv = e.NVIDIA_API;
 const prompt = "black and white coloring book page, a friendly dinosaur in a jungle, bold clean outlines, pure white background, no shading, no text";
 const base = { prompt, width: 1024, height: 1024, steps: 4 };
-const tries = [["black-forest-labs/flux.2-klein-4b", base], ["black-forest-labs/flux.2-klein-4b", base], ["black-forest-labs/flux.2-klein-4b", base],
-  ["black-forest-labs/flux.1-kontext-dev", base], ["black-forest-labs/flux.2-dev", base], ["black-forest-labs/flux.3-image-klein", base], ["stabilityai/stable-diffusion-xl", { text_prompts: [{ text: prompt }] }]];
+const tries = ["a simple line drawing of a cat", "coloring page of a flower, black outlines on white", "a red apple on a table, photo"].map((p) => ["black-forest-labs/flux.2-klein-4b", { ...base, prompt: p }]);
 let n = 0;
 for (const [model, b] of tries)
   await call(`nvidia-img ${model}`, `https://ai.api.nvidia.com/v1/genai/${model}`, nv, b, (j) => {
