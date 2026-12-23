@@ -35,6 +35,7 @@ import {
   usedWordsFromState,
 } from "../../../src/shared/bake-core.js";
 import { CF_AI_MODEL } from "../../shared/constants.js";
+import { relayText } from "./relay-text.js";
 
 export const BAKE_TEXT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 export const BAKE_STAGE_TTL_SECONDS = 3 * 24 * 60 * 60;
@@ -244,18 +245,23 @@ export async function generateImage(env, prompt) {
 // --- generateImage end ---
 
 // --- callText start ---
-export async function callText(env, batch, promptOptions = {}) {
+export async function callText(env, batch, promptOptions = {}, accept = undefined) {
   const messages = [
     { role: "system", content: textSystemPrompt() },
     { role: "user", content: textUserPrompt(batch, promptOptions) },
   ];
+  const relayed = await relayText(env, messages, accept);
+  if (relayed) {
+    return relayed;
+  }
   // Thinking is on by default and can use up max_tokens before any JSON is written.
   const result = await env.AI.run(BAKE_TEXT_MODEL, {
     messages,
     max_tokens: 4000,
     chat_template_kwargs: { enable_thinking: false },
   });
-  return result?.response ?? result?.choices?.[0]?.message?.content ?? "";
+  const raw = result?.response ?? result?.choices?.[0]?.message?.content ?? "";
+  return { raw, provider: "workers-ai" };
 }
 // --- callText end ---
 
@@ -377,18 +383,21 @@ export async function runTextStep(env, state) {
   let parsed;
   let quota = false;
   try {
-    const raw = await callText(env, batch, {
-      day: state.day,
-      batchIndex,
-      usedWords: usedWordsFromState(state),
-      avoidTitles,
-    });
-    parsed = parseCatalogBatch(
-      raw,
-      expected,
-      batch.map(g => g.key),
-      { avoidTitles }
+    const groupKeys = batch.map(g => g.key);
+    const parse = raw => parseCatalogBatch(raw, expected, groupKeys, { avoidTitles });
+    const reply = await callText(
+      env,
+      batch,
+      { day: state.day, batchIndex, usedWords: usedWordsFromState(state), avoidTitles },
+      raw => parse(raw).validCount >= expected.length * BAKE_TEXT_ACCEPT_RATIO
     );
+    state.textProvider = reply.provider;
+    // A Relay reply used no neurons: take the charge back.
+    if (reply.provider !== "workers-ai") {
+      state.textSpent = Math.max(0, state.textSpent - BAKE_TEXT_CALL_ESTIMATE);
+      state.spent = Math.max(0, state.spent - BAKE_TEXT_CALL_ESTIMATE);
+    }
+    parsed = parse(reply.raw);
   } catch (err) {
     // 4006 / 3030: the call was not billed, so take the charge back.
     if (isRefundableError(err.message)) {
