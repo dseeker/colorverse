@@ -116,6 +116,21 @@ describe("archive loaders and item mapping (mocked archive)", () => {
     expect(day?.date).toBe("2027-01-06");
   });
 
+  it("shows the previous month's newest day on the 1st of January", async () => {
+    const december = "https://colorverse-archive-2026-12.pages.dev";
+    stubArchive({
+      [`${december}/2026-12-31/manifest.json`]: { ...manifest, date: "2026-12-31" },
+      [`${december}/2026-12-31/catalog.json`]: { ...catalog, date: "2026-12-31" },
+      [`${december}/index.json`]: { files: [{ path: "2026-12-31/manifest.json", bytes: 1 }] },
+      [`${BASE}/index.json`]: new TypeError("getaddrinfo ENOTFOUND"),
+      [`${BASE}/2027-01-01/manifest.json`]: new TypeError("getaddrinfo ENOTFOUND"),
+    });
+    const { loadArchiveDay } = await import("../../src/services/dailySet.js");
+    const day = await loadArchiveDay("2027-01-01");
+    expect(day?.date).toBe("2026-12-31");
+    expect(day?.base).toBe(december);
+  });
+
   it("goes straight to the newest baked day without asking for today when the index answers", async () => {
     const fetchMock = stubArchive({
       [`${BASE}/2027-01-06/manifest.json`]: prior,

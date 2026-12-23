@@ -1873,19 +1873,17 @@ function renderAllCategoriesPage(data) {
     // Count items in category
     const itemCount = Object.keys(category.items || {}).length;
 
-    // Create a style-aware prompt for the category thumbnail
-    const categoryPrompt = `Simple black and white line art coloring page style illustration representing ${category.title}, clean minimalist design, suitable for coloring, white background`;
-
-    // Generate preview image URL using getImageUrl to apply current style
-    const previewImageUrl = getImageUrl(categoryPrompt, {
-      width: 300,
-      height: 200,
-      seed: categoryKey.length,
-    });
+    // --- category preview start ---
+    // The first item's thumbnail, as on the home page.
+    const firstItem = Object.values(category.items || {})[0];
+    const previewImageUrl = firstItem
+      ? getImageUrl(firstItem.description, { itemKey: categoryKey })
+      : PLACEHOLDER_IMAGE;
+    // --- category preview end ---
 
     const escCatTitle = escapeHtml(category.title);
     const escCatDesc = escapeHtml(category.description);
-    const escCatPrompt = escapeHtml(categoryPrompt);
+    const escCatPrompt = escapeHtml(firstItem?.description ?? "");
     html += `
             <div class="category-card group" style="background-color: var(--card-bg); border: 1px solid var(--border-color);">
                 <a href="#category/${categoryKey}" class="block h-full p-6 rounded-lg shadow-md hover:shadow-lg transition-all duration-300 transform hover:-translate-y-1">
@@ -1895,7 +1893,7 @@ function renderAllCategoriesPage(data) {
                              data-prompt="${escCatPrompt}"
                              data-width="300"
                              data-height="200"
-                             data-seed="${categoryKey.length}"
+                             data-seed="${getDeterministicSeedFromItemKey(categoryKey)}"
                              alt="${escCatTitle} preview"
                              class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 lazy-load-image">
                     </div>
@@ -2069,7 +2067,7 @@ function renderDailyPickPage(dailyPick) {
                     <div class="image-loading-indicator absolute inset-0 flex items-center justify-center z-0">
                         <div class="spinner"></div>
                     </div>
-                    <img src="${PLACEHOLDER_IMAGE}" data-src="${imageUrl}"
+                    <img id="daily-pick-image" src="${PLACEHOLDER_IMAGE}" data-src="${imageUrl}"
                          data-prompt="${escPickDesc}"
                          data-width="800"
                          data-height="800"
@@ -2101,7 +2099,7 @@ function renderDailyPickPage(dailyPick) {
                 </div>
                 
                 <div class="mt-6 space-y-3">
-                    <button onclick="window.print()" class="w-full bg-primary-600 hover:bg-primary-700 text-white py-3 px-6 rounded-lg font-medium flex items-center justify-center">
+                    <button onclick="printColoringPage('${escapeJsAttr(pickItem.title)}', 'daily-pick-image')" class="w-full bg-primary-600 hover:bg-primary-700 text-white py-3 px-6 rounded-lg font-medium flex items-center justify-center">
                         <i class="fas fa-print mr-2"></i> ${window.t("daily_pick.print") || "Print This Page"}
                     </button>
 
@@ -2535,9 +2533,9 @@ function renderItem(itemData, categoryKey, itemKey) {
             <!-- Controls & Info Area -->
             <div class="lg:w-1/4 flex flex-col gap-4 actions-panel">
                 <h2 class="text-xl font-semibold pb-2 border-b" style="color: var(--text-color); border-color: var(--border-color);" id="item-actions-heading">${window.t("item.actions") || "Actions"}</h2>
-                <a href="${imageUrl}" download="${categoryKey}-${itemKey}-${escapeHtml(currentColoringStyle || "classic")}-${downloadSlug}.jpg"
+                <a href="${imageUrl}" download="${categoryKey}-${itemKey}-${escapeHtml(currentColoringStyle || "classic")}-${downloadSlug}.webp"
                    aria-label="Download image of ${escTitle}"
-                   onclick="if (window.analytics &amp;&amp; window.analytics.track) { window.analytics.track('download'); }"
+                   onclick="return window.downloadImage(event, this)"
                    class="block w-full text-center bg-green-500 hover:bg-green-600 text-white font-bold py-2 px-4 rounded transition duration-300">
                    ${window.t("item.download") || "Download Image"}
                 </a>
@@ -2876,14 +2874,14 @@ function toggleFavoriteFromItem(categoryKey, itemKey, btnEl) {
 // --- toggleFavoriteFromItem end ---
 
 // Function to print the coloring page
-function printColoringPage(title) {
+function printColoringPage(title, imageId = "coloring-image") {
   if (window.analytics && typeof window.analytics.track === "function") {
     window.analytics.track("print");
   }
-  const img = document.getElementById("coloring-image");
+  const img = document.getElementById(imageId);
 
-  // Make sure the image is fully loaded
-  if (img.complete && img.naturalHeight !== 0) {
+  // Make sure the image is fully loaded (the lazy placeholder does not count)
+  if (img.src !== PLACEHOLDER_IMAGE && img.complete && img.naturalHeight !== 0) {
     doPrint(img.src, title);
   } else {
     // If image is not loaded yet, load from data-src
@@ -3047,6 +3045,44 @@ function printColoringPage(title) {
     printWindow.document.close();
   }
 }
+
+// --- downloadImage start ---
+// The archive is another origin, so the link's download attribute is ignored: fetch the
+// file and save it from a blob URL. If that fails, open the image in a new tab.
+async function downloadImage(event, link) {
+  event.preventDefault();
+  window.analytics?.track?.("download");
+  const url = link.getAttribute("href");
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    // Offline, the service worker answers with the offline page: not an image.
+    if (!blob.type.startsWith("image/")) {
+      throw new Error(`not an image: ${blob.type}`);
+    }
+    const blobUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = blobUrl;
+    anchor.download = link.getAttribute("download");
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+  } catch (error) {
+    console.warn("[download] failed:", error);
+    // A popup blocker may refuse a window opened after the fetch: then use this tab.
+    const tab = window.open(url, "_blank");
+    if (tab) {
+      tab.opener = null;
+    } else {
+      window.location.assign(url);
+    }
+  }
+}
+// --- downloadImage end ---
 
 // --- Share modal ---------------------------------------------------------------
 // Per-platform share options for browsers without (or cancelled) Web Share API.
@@ -4235,11 +4271,25 @@ async function loadSiteData() {
   siteData = null;
   archiveDays = null;
   try {
-    archiveMod = await import("./services/dailySet.js?v=5");
+    archiveMod = await import("./services/dailySet.js?v=6");
   } catch (err) {
     console.warn("[archive] module not loaded:", err);
+    // The browser remembers a failed module import, so the one retry is a reload.
+    try {
+      if (!sessionStorage.getItem("cv-module-reload")) {
+        sessionStorage.setItem("cv-module-reload", "1");
+        window.location.reload();
+      }
+    } catch {
+      // storage blocked: no reload, so it cannot loop
+    }
     showLoading(false);
     return null;
+  }
+  try {
+    sessionStorage.removeItem("cv-module-reload");
+  } catch {
+    // storage blocked
   }
   const day = await archiveMod.loadArchiveDay();
   const data = day ? archiveMod.buildSiteData(day) : null;
@@ -4320,6 +4370,8 @@ function renderCategoryPage(categoryKey, currentPage = 1, sortBy = "popular") {
 
 // Make the static content functions available globally for use in links
 window.printColoringPage = printColoringPage;
+window.downloadImage = downloadImage;
+window.getCategoryTitle = key => siteData?.categories?.[key]?.title;
 window.sharePage = sharePage;
 window.toggleFavoriteFromItem = toggleFavoriteFromItem;
 

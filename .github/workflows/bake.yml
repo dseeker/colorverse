@@ -67,12 +67,12 @@ jobs:
 
       - name: Sync missing month files from the live project (cache miss)
         if: steps.day.outputs.skip == 'false'
-        # First publish of a month has no live project yet; the pull below still runs.
-        continue-on-error: true
+        # A month with no live project yet is a no-op; any other error stops the job before deploy.
         run: node scripts/archive.js sync --dir "archive/${{ steps.day.outputs.month }}" --base "https://colorverse-archive-${{ steps.day.outputs.month }}.pages.dev"
 
       - name: Pull the day from the Worker
         if: steps.day.outputs.skip == 'false'
+        shell: bash # pipefail: a failed pull must not be hidden by tee
         run: node scripts/bake-pull.js --date "${{ steps.day.outputs.date }}" --out "archive/${{ steps.day.outputs.month }}/${{ steps.day.outputs.date }}" | tee bake-result.json
 
       - name: Index and deploy the month archive
@@ -81,8 +81,16 @@ jobs:
           M: ${{ steps.day.outputs.month }}
         run: |
           node scripts/archive.js index --dir "archive/$M"
+          node scripts/archive.js guard --dir "archive/$M" --base "https://colorverse-archive-$M.pages.dev"
           npx --yes wrangler@4 pages project create "colorverse-archive-$M" --production-branch main || echo "project exists or create failed; deploy will tell"
           npx --yes wrangler@4 pages deploy "archive/$M" --project-name "colorverse-archive-$M" --branch main --commit-dirty=true
+
+      - name: Save this month's archive (cache)
+        if: steps.day.outputs.skip == 'false'
+        uses: actions/cache/save@v4
+        with:
+          path: archive/${{ steps.day.outputs.month }}
+          key: archive-${{ steps.day.outputs.month }}-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify the public files
         if: steps.day.outputs.skip == 'false'
@@ -91,9 +99,15 @@ jobs:
           D: ${{ steps.day.outputs.date }}
         run: |
           BASE="https://colorverse-archive-$M.pages.dev/$D"
-          sleep 20
-          code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/manifest.json")
-          echo "manifest=$code"
+          # A new deployment can take a few minutes to answer: poll. A new month's host was
+          # looked up before it existed, so drop the cached "no such host" each time.
+          for i in $(seq 1 120); do
+            sleep 15
+            sudo resolvectl flush-caches 2>/dev/null || true
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/manifest.json" || true)
+            echo "manifest=$code"
+            [ "$code" = "200" ] && break
+          done
           test "$code" = "200"
           curl -s "$BASE/manifest.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const m=JSON.parse(s);const ok=m.slots.filter(x=>x.status==="ok").length;console.log("ok slots:",ok,"of",m.slots.length);if(ok===0){process.exit(1)}})'
 

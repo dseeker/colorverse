@@ -336,7 +336,7 @@ class FavoritesManager {
                                 </div>
                                 <div class="p-4">
                                     <h2 class="font-semibold text-gray-800 truncate">${escName}</h2>
-                                    <p class="text-sm text-gray-500 capitalize">${escCategory}</p>
+                                    <p class="text-sm text-gray-500">${escapeFavHtml(window.getCategoryTitle?.(fav.category) || fav.category.replace(/_/g, " "))}</p>
                                     <p class="text-xs text-gray-400 mt-1">
                                         Added ${escDate}
                                     </p>

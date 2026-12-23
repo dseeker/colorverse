@@ -21,7 +21,7 @@ import {
 } from "../src/shared/bake-config.js";
 import { orderSlots, slotKey, fallbackCategory } from "../src/shared/bake-core.js";
 import { archiveBase } from "../src/shared/archive-view.js";
-import { writeCurrent } from "./archive.js";
+import { writeCurrent, fetchLiveJson, readJsonIfPresent } from "./archive.js";
 import { SCHEMA_VERSION, validateCatalog, validateManifest } from "../src/shared/schema.js";
 
 export const DEFAULT_BASE = "https://colorverse-image-proxy.daniel-bca.workers.dev";
@@ -213,24 +213,56 @@ export function parseArgs(argv) {
 }
 // --- parseArgs end ---
 
-// A new month has no current.json yet: carry the previous month's live one forward.
-// Returns undefined when this month already has one, or when none can be fetched.
+// --- mergeCurrent start ---
+// `newer` over `older`, pair by pair; an entry of `older` wins only when its date is later.
+export function mergeCurrent(older, newer) {
+  const pick = (a = {}, b = {}) => {
+    const out = { ...a };
+    for (const [key, entry] of Object.entries(b)) {
+      if (!out[key] || !(out[key].date > entry.date)) {
+        out[key] = entry;
+      }
+    }
+    return out;
+  };
+  const text = { ...(older?.text ?? {}) };
+  for (const [group, subjects] of Object.entries(newer?.text ?? {})) {
+    text[group] = pick(text[group], subjects);
+  }
+  return { ...newer, images: pick(older?.images, newer?.images), text };
+}
+// --- mergeCurrent end ---
+
+// The previous month's live current.json merged under this month's, on every run, so a
+// carry-over that was missed is repaired later. Returns undefined when there is nothing
+// to carry (no previous month). A failed fetch throws, unless this month's file already
+// holds earlier months' images.
 // --- loadPreviousCurrent start ---
-export async function loadPreviousCurrent(monthDir, day, fetchImpl = fetch) {
+export async function loadPreviousCurrent(monthDir, day, fetchImpl = fetch, options = {}) {
+  const local = await readJsonIfPresent(path.join(monthDir, "current.json"));
+  const monthStart = `${day.slice(0, 7)}-01`;
+  const previousMonthDay = new Date(Date.parse(`${monthStart}T00:00:00Z`) - 86400000)
+    .toISOString()
+    .slice(0, 10);
+  let previous;
   try {
-    await fs.access(path.join(monthDir, "current.json"));
-    return undefined;
-  } catch {
-    // no current.json yet
+    previous = await fetchLiveJson(
+      archiveBase(previousMonthDay),
+      "current.json",
+      fetchImpl,
+      options
+    );
+  } catch (err) {
+    if (Object.values(local?.images ?? {}).some(image => image.date < monthStart)) {
+      console.error(`previous current.json not fetched, keeping the carried one: ${err.message}`);
+      return undefined;
+    }
+    throw err;
   }
-  try {
-    const first = new Date(`${day.slice(0, 7)}-01T00:00:00Z`);
-    const previousMonthDay = new Date(first.getTime() - 86400000).toISOString().slice(0, 10);
-    const res = await fetchImpl(`${archiveBase(previousMonthDay)}/current.json`);
-    return res.ok ? await res.json() : undefined;
-  } catch {
+  if (!previous) {
     return undefined;
   }
+  return local ? mergeCurrent(previous, local) : previous;
 }
 // --- loadPreviousCurrent end ---
 

@@ -66,7 +66,7 @@ const REQUIRED_ROOT_ASSETS = [
   "offline.html",
 ];
 
-const RUNTIME_SOURCE_DIRS = ["modules", "services", "shared", "data"];
+const RUNTIME_SOURCE_DIRS = ["services", "shared", "data"];
 
 // --- getOption start ---
 function getOption(args, name) {

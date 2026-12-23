@@ -40,9 +40,20 @@ export function utcToday(now = new Date()) {
 // --- utcToday end ---
 
 // --- fetchJson start ---
-async function fetchJson(url) {
+async function fetchJson(url, retry = true) {
   // no-cache: revalidate with the server, so a copy cached before a new day was published is not reused.
-  const res = await fetch(url, { cache: "no-cache", signal: AbortSignal.timeout(5000) });
+  let res;
+  try {
+    res = await fetch(url, { cache: "no-cache", signal: AbortSignal.timeout(5000) });
+  } catch (err) {
+    if (retry) {
+      return fetchJson(url, false);
+    }
+    throw err;
+  }
+  if (res.status >= 500 && retry) {
+    return fetchJson(url, false);
+  }
   if (!res.ok) {
     const err = new Error(`${url} HTTP ${res.status}`);
     err.status = res.status;
@@ -157,6 +168,25 @@ export function isUsableDay(day) {
 // index first avoids a 404 for a day that is not baked yet. Only when the index is
 // unavailable is today's day tried directly.
 export async function loadTodaySet(today = utcToday()) {
+  try {
+    return await loadMonthSet(today);
+  } catch (err) {
+    // A new month has nothing until its first publish: show the previous month's newest day.
+    const previous = new Date(Date.parse(`${today.slice(0, 7)}-01T00:00:00Z`) - 86400000)
+      .toISOString()
+      .slice(0, 10);
+    try {
+      return await loadMonthSet(previous);
+    } catch {
+      throw err;
+    }
+  }
+}
+// --- loadTodaySet end ---
+
+// --- loadMonthSet start ---
+// The newest valid day of the month of `today`.
+async function loadMonthSet(today) {
   let index = null;
   try {
     index = await loadIndex(today);
@@ -188,7 +218,7 @@ export async function loadTodaySet(today = utcToday()) {
   }
   throw new Error("no valid baked day in the archive");
 }
-// --- loadTodaySet end ---
+// --- loadMonthSet end ---
 
 // --- loadHistory start ---
 // Earlier days for the L3 rung. Only fetched when today's slot is missing.

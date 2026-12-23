@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   writeIndex,
   syncFromLive,
+  guardAgainstLive,
   walkFiles,
   buildCurrent,
   writeCurrent,
@@ -55,7 +56,7 @@ describe("archive sync from the live project (cache-miss path)", () => {
         return new Response(
           JSON.stringify({
             files: [
-              { path: "2027-01-01/catalog.json", bytes: 1 },
+              { path: "2027-01-01/catalog.json", bytes: 5 },
               { path: "2027-01-01/manifest.json", bytes: 1 },
             ],
           }),
@@ -70,13 +71,77 @@ describe("archive sync from the live project (cache-miss path)", () => {
     expect(await fs.readFile(path.join(dir, "2027-01-01/manifest.json"), "utf8")).toBe("remote");
   });
 
+  // --- dnsError start ---
+  const dnsError = () =>
+    Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } });
+  // --- dnsError end ---
+
+  it("treats an unresolved host as a new month only when the project is not deployed", async () => {
+    const dir = await tmp();
+    const env = { CLOUDFLARE_ACCOUNT_ID: "a", CLOUDFLARE_API_TOKEN: "t" };
+    const api = (deployed: boolean) => async (url: string) => {
+      if (!url.startsWith("https://api.cloudflare.com/")) {
+        throw dnsError();
+      }
+      return deployed
+        ? new Response(JSON.stringify({ result: { canonical_deployment: {} } }))
+        : new Response("{}", { status: 404 });
+    };
+    const options = { delayMs: 0, env };
+    expect(await syncFromLive(dir, "https://x.pages.dev", api(false), 1, options)).toEqual({
+      downloaded: 0,
+      newMonth: true,
+    });
+    await expect(syncFromLive(dir, "https://x.pages.dev", api(true), 1, options)).rejects.toThrow(
+      /fetch failed/
+    );
+  });
+
+  it("lets the API decide when a project with no deployment answers 5xx", async () => {
+    const dir = await tmp();
+    const env = { CLOUDFLARE_ACCOUNT_ID: "a", CLOUDFLARE_API_TOKEN: "t" };
+    const api = (answer: object) => async (url: string) =>
+      url.startsWith("https://api.cloudflare.com/")
+        ? new Response(JSON.stringify(answer))
+        : new Response("no", { status: 522 });
+    const run = (answer: object) =>
+      syncFromLive(dir, "https://x.pages.dev", api(answer), 1, { delayMs: 0, env });
+    expect(await run({ result: { canonical_deployment: null } })).toEqual({
+      downloaded: 0,
+      newMonth: true,
+    });
+    await expect(run({ result: { canonical_deployment: {} } })).rejects.toThrow(/HTTP 522/);
+    await expect(run({ success: false })).rejects.toThrow(/unexpected answer/);
+  });
+
+  it("retries a failed download, and refuses a deploy that drops live files", async () => {
+    const dir = await tmp();
+    let failures = 2;
+    const fetchImpl = async (url: string) => {
+      if (url.endsWith("/index.json")) {
+        return new Response(JSON.stringify({ files: [{ path: "a.webp", bytes: 1 }] }));
+      }
+      return failures-- > 0 ? new Response("no", { status: 503 }) : new Response("x");
+    };
+    await expect(
+      guardAgainstLive(dir, "https://x.pages.dev", fetchImpl, { delayMs: 0 })
+    ).rejects.toThrow(/refusing to deploy/);
+    await syncFromLive(dir, "https://x.pages.dev", fetchImpl, 1, { delayMs: 0 });
+    expect(await guardAgainstLive(dir, "https://x.pages.dev", fetchImpl)).toEqual({
+      live: 1,
+      local: 1,
+    });
+  });
+
   it("fails loudly when a download fails", async () => {
     const dir = await tmp();
     const fetchImpl = async (url: string) =>
       url.endsWith("/index.json")
         ? new Response(JSON.stringify({ files: [{ path: "a.webp", bytes: 1 }] }), { status: 200 })
         : new Response("no", { status: 500 });
-    await expect(syncFromLive(dir, "https://x.pages.dev", fetchImpl)).rejects.toThrow(/HTTP 500/);
+    await expect(
+      syncFromLive(dir, "https://x.pages.dev", fetchImpl, 1, { delayMs: 0 })
+    ).rejects.toThrow(/HTTP 500/);
   });
 });
 

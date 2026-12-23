@@ -76,7 +76,7 @@ describe("offline static packaging", () => {
     expect(indexContent).toContain("window.__COLORVERSE_IMAGES_BASE__ = './images'");
     expect(appScriptIndex).toBeGreaterThan(staticSettingsIndex);
 
-    for (const sourceDirectory of ["modules", "services", "shared", "data"]) {
+    for (const sourceDirectory of ["services", "shared", "data"]) {
       const sourceFiles = listFiles(path.join(ROOT_DIR, "src", sourceDirectory));
       for (const sourceFile of sourceFiles) {
         const relativeFile = path.relative(path.join(ROOT_DIR, "src"), sourceFile);
@@ -98,7 +98,7 @@ describe("offline static packaging", () => {
         /(?:from\s*|import\s*(?:\(\s*)?)["'](\.{1,2}\/[^"']+)["']/g
       );
       for (const [, importPath] of imports) {
-        const importedPath = path.resolve(path.dirname(runtimeFile), importPath);
+        const importedPath = path.resolve(path.dirname(runtimeFile), importPath.split("?")[0]);
         expect(fs.existsSync(importedPath), `${runtimeFile} imports missing ${importPath}`).toBe(
           true
         );

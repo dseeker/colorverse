@@ -1,9 +1,6 @@
 User-agent: *
 Allow: /
 
-# Sitemap location
-Sitemap: https://dseeker.github.io/colorverse/sitemap.xml
-
 # Optimize crawling
 Crawl-delay: 1
 
