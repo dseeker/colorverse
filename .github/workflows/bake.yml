@@ -15,6 +15,12 @@ on:
         description: "Archive day to pull (YYYY-MM-DD), default yesterday UTC"
         required: false
         default: ""
+      provider:
+        description: "Image provider (empty = repo variable BAKE_IMAGE_PROVIDER, else cloudflare)"
+        type: choice
+        required: false
+        default: ""
+        options: ["", "cloudflare", "relay"]
 
 concurrency:
   group: bake
@@ -30,6 +36,8 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # "relay" switches the image source to scripts/bake-relay.js; anything else pulls from the Worker.
+      BAKE_PROVIDER: ${{ inputs.provider || vars.BAKE_IMAGE_PROVIDER || 'cloudflare' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -71,9 +79,36 @@ jobs:
         run: node scripts/archive.js sync --dir "archive/${{ steps.day.outputs.month }}" --base "https://colorverse-archive-${{ steps.day.outputs.month }}.pages.dev"
 
       - name: Pull the day from the Worker
-        if: steps.day.outputs.skip == 'false'
+        if: steps.day.outputs.skip == 'false' && env.BAKE_PROVIDER != 'relay'
         shell: bash # pipefail: a failed pull must not be hidden by tee
         run: node scripts/bake-pull.js --date "${{ steps.day.outputs.date }}" --out "archive/${{ steps.day.outputs.month }}/${{ steps.day.outputs.date }}" | tee bake-result.json
+
+      # Relay only: pending job ids, so the resume run does not submit them again.
+      - name: Restore Relay job state
+        if: steps.day.outputs.skip == 'false' && env.BAKE_PROVIDER == 'relay'
+        uses: actions/cache/restore@v4
+        with:
+          path: .relay
+          key: relay-${{ steps.day.outputs.date }}-
+          restore-keys: |
+            relay-${{ steps.day.outputs.date }}-
+
+      - name: Render the day with Relay
+        if: steps.day.outputs.skip == 'false' && env.BAKE_PROVIDER == 'relay'
+        shell: bash
+        env:
+          RELAY_API_KEY: ${{ secrets.RELAY_API_KEY }}
+          RELAY_MODEL: ${{ vars.RELAY_MODEL }}
+          D: ${{ steps.day.outputs.date }}
+          M: ${{ steps.day.outputs.month }}
+        run: node scripts/bake-relay.js --date "$D" --out "archive/$M/$D" | tee bake-result.json
+
+      - name: Save Relay job state
+        if: always() && steps.day.outputs.skip == 'false' && env.BAKE_PROVIDER == 'relay'
+        uses: actions/cache/save@v4
+        with:
+          path: .relay
+          key: relay-${{ steps.day.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Index and deploy the month archive
         if: steps.day.outputs.skip == 'false'

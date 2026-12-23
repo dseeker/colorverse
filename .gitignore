@@ -56,3 +56,6 @@ debug/*.bak
 
 # Wrangler local state
 .wrangler/
+
+# Relay provider resume state
+.relay/
