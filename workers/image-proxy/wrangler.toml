@@ -28,4 +28,4 @@ preview_id = "49b4f3897aac4d3fa0a979d72056262b"
 binding = "AI"
 
 [triggers]
-crons = ["*/5 * * * *"]
+crons = []
