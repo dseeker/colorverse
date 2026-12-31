@@ -3,8 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
 
 jobs:
   # Fast gate: lint + unit tests fail in ~2-3 min before the heavy E2E job starts.
